@@ -24,3 +24,10 @@ test.ts
 TestData
 wa-logs*
 coverage
+data/
+*.db
+*.db-shm
+*.db-wal
+.next/
+web/.next/
+*.tsbuildinfo
