@@ -1802,15 +1802,19 @@ module.exports = {
         const labelPriority = hasRealLetters(savedName) ? sourcePriority : sourcePriority - 1;
         const preferredJid = phone ? `${phone}@s.whatsapp.net` : (row.jid || (lid ? `${lid}@lid` : ''));
         const prev = merged.get(key);
+        const aliasTerms = [savedName, notifyName]
+          .filter(v => v && hasRealLetters(v) && !ignoredLabels.has(v.toLowerCase()));
         if (!prev) {
           merged.set(key, {
             name: candidateLabel,
             phone: phone || '',
             jid: preferredJid,
             lid: lid || '',
+            _aliases: new Set(aliasTerms),
             _prio: labelPriority
           });
         } else {
+          for (const a of aliasTerms) prev._aliases.add(a);
           if (labelPriority > prev._prio) {
             prev.name = candidateLabel;
             prev._prio = labelPriority;
@@ -1827,7 +1831,10 @@ module.exports = {
       for (const ch of chatRows) ingest({ jid: ch.jid, name: ch.name, notify: null, phone: null, lid: null }, 1);
 
       return Array.from(merged.values())
-        .map(({ _prio, ...rest }) => rest)
+        .map(({ _prio, _aliases, ...rest }) => ({
+          ...rest,
+          aliases: Array.from(_aliases).filter(a => a !== rest.name).join(' ')
+        }))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
         .slice(0, 1000);
     } catch (e) {

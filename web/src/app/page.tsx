@@ -467,6 +467,7 @@ function CustomSelect({
   marginTop,
   searchable = false,
   searchPlaceholder = 'Search...',
+  searchMatchMode = 'includes',
   menuMaxHeight
 }: {
   value: string;
@@ -476,6 +477,7 @@ function CustomSelect({
   marginTop?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
+  searchMatchMode?: 'includes' | 'prefix';
   menuMaxHeight?: number;
 }) {
   const [open, setOpen] = useState(false);
@@ -528,12 +530,14 @@ function CustomSelect({
   };
 
   const selectedOption = options.find(opt => opt.value === value);
-  const trimmedSearch = searchQuery.trim().toLowerCase();
-  const visibleOptions = searchable && trimmedSearch
+  const normalizedSearch = searchQuery.trimStart().toLowerCase();
+  const visibleOptions = searchable && normalizedSearch
     ? options.filter(opt => {
         if (!opt.value) return false;
-        const hay = (opt.searchText || opt.label || '').toLowerCase();
-        return hay.includes(trimmedSearch);
+        const hay = (opt.searchText || opt.label || '').trim().toLowerCase();
+        return searchMatchMode === 'prefix'
+          ? hay.startsWith(normalizedSearch)
+          : hay.includes(normalizedSearch);
       })
     : options;
 
@@ -643,6 +647,7 @@ interface ContactSuggestion {
   phone: string;
   jid: string;
   lid: string;
+  aliases?: string;
 }
 
 interface GroupAlert {
@@ -1333,6 +1338,45 @@ export default function Home() {
 
     // SSE connection for real-time live events
     const eventSource = new EventSource(`${API_BASE}/api/events`);
+    let isFallbackPollRunning = false;
+    const fallbackPollTimer = window.setInterval(() => {
+      if (
+        eventSource.readyState === EventSource.OPEN ||
+        document.visibilityState !== 'visible' ||
+        isFallbackPollRunning
+      ) {
+        return;
+      }
+
+      const chatJid = selectedChatJidRef.current;
+      if (!chatJid) return;
+
+      isFallbackPollRunning = true;
+      Promise.all([
+        fetch(`${API_BASE}/api/chats`).then(r => r.json()),
+        fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(chatJid)}`).then(r => r.json())
+      ])
+        .then(([chatsRes, msgs]) => {
+          if (Array.isArray(chatsRes)) setChats(chatsRes);
+          if (!Array.isArray(msgs) || selectedChatJidRef.current !== chatJid) return;
+
+          chatMessagesCacheRef.current.set(chatJid, msgs);
+          setMessages(msgs);
+          const container = chatScrollContainerRef.current;
+          if (container) {
+            const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 180;
+            if (isNearBottom) {
+              setTimeout(() => {
+                container.scrollTop = container.scrollHeight;
+              }, 30);
+            }
+          }
+        })
+        .catch(console.error)
+        .finally(() => {
+          isFallbackPollRunning = false;
+        });
+    }, 15000);
 
     eventSource.addEventListener('status', (e) => {
       try {
@@ -1488,6 +1532,7 @@ export default function Home() {
       window.removeEventListener('error', handleChunkError);
       window.removeEventListener('unhandledrejection', handleRejection);
       eventSource.close();
+      window.clearInterval(fallbackPollTimer);
       if (pendingQrTimerRef.current) {
         clearTimeout(pendingQrTimerRef.current);
       }
@@ -4068,14 +4113,15 @@ export default function Home() {
                       marginTop="4px"
                       height={34}
                       searchable
-                      searchPlaceholder="Search contact by name or phone..."
+                      searchPlaceholder="Type contact name..."
+                      searchMatchMode="prefix"
                       menuMaxHeight={360}
                       options={[
                         { value: '', label: 'Select a synced contact (optional)...' },
                         ...contactSuggestions.map(c => ({
                           value: c.jid || c.phone || c.name,
                           label: c.phone ? `${c.name} (${formatPhoneNumber(c.phone)})` : c.name,
-                          searchText: `${c.name} ${c.phone || ''} ${c.phone ? formatPhoneNumber(c.phone) : ''}`,
+                          searchText: c.name,
                           optionContent: (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '9px', flex: 1, minWidth: 0 }}>
                               <Avatar
@@ -4153,40 +4199,51 @@ export default function Home() {
                       No watched people added yet.
                     </div>
                   ) : (
-                    watchedPeople.map(wp => (
-                      <div
-                        key={wp.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '8px',
-                          padding: '9px 12px',
-                          borderRadius: '12px',
-                          border: '1px solid #E1EBE5',
-                          background: '#F8FBF9'
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, fontSize: '13px', color: '#0B1F1A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {wp.name}
-                          </div>
-                          {wp.phone && (
-                            <div className="mut" style={{ fontSize: '11px' }}>
-                              {formatPhoneNumber(wp.phone)}
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          className="btn-danger"
-                          style={{ height: '28px', padding: '0 10px', fontSize: '11px' }}
-                          onClick={() => handleRemoveWatchedPerson(wp.id)}
+                    watchedPeople.map(wp => {
+                      const avatarJid = wp.jid || (wp.phone ? `${wp.phone}@s.whatsapp.net` : (wp.lid ? `${wp.lid}@lid` : undefined));
+                      return (
+                        <div
+                          key={wp.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            padding: '9px 12px',
+                            borderRadius: '12px',
+                            border: '1px solid #E1EBE5',
+                            background: '#F8FBF9'
+                          }}
                         >
-                          Remove
-                        </button>
-                      </div>
-                    ))
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+                            <Avatar
+                              jid={avatarJid}
+                              initials={getInitials(wp.name || 'W')}
+                              forceLoad
+                              size={34}
+                            />
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontWeight: 600, fontSize: '13px', color: '#0B1F1A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {wp.name}
+                              </div>
+                              {wp.phone && (
+                                <div className="mut" style={{ fontSize: '11px' }}>
+                                  {formatPhoneNumber(wp.phone)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-danger"
+                            style={{ height: '28px', padding: '0 10px', fontSize: '11px', flexShrink: 0 }}
+                            onClick={() => handleRemoveWatchedPerson(wp.id)}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
