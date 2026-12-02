@@ -195,6 +195,21 @@ body {
   transform: scale(0.97);
 }
 
+.btn:disabled,
+.btn-secondary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.btn:disabled:hover,
+.btn-secondary:disabled:hover {
+  opacity: 0.6;
+  transform: none;
+  box-shadow: none;
+}
+
 .btn-secondary {
   background: #ffffff;
   border: 1px solid #D3DFD9;
@@ -569,6 +584,35 @@ input:checked + .slider:before {
   border-top-color: #25D366;
   border-radius: 50%;
   animation: spin 0.75s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes wa-line-fade {
+  0%, 100% {
+    opacity: 0.18;
+  }
+  15% {
+    opacity: 0.95;
+  }
+}
+
+.wa-line-spinner {
+  position: relative;
+  width: 38px;
+  height: 38px;
+}
+
+.wa-line-spinner span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3px;
+  height: 9px;
+  margin-left: -1.5px;
+  margin-top: -18px;
+  border-radius: 2px;
+  background: #64748B;
+  transform-origin: 1.5px 18px;
+  animation: wa-line-fade 1s linear infinite;
 }
 
 /* WhatsApp-style inline bottom-right timestamp & tick placement */

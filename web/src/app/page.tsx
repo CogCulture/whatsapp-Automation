@@ -45,6 +45,9 @@ interface Chat {
   unread_count: number;
   last_message: string;
   last_message_time: number;
+  last_message_from_me?: boolean | number;
+  last_message_status?: string | null;
+  msg_count?: number;
   avatar_ver?: number;
 }
 
@@ -94,6 +97,9 @@ interface Message {
   media_path?: string | null;
   mentions?: string[];
   mention_targets?: Record<string, string>;
+  is_edited?: number | boolean;
+  edited_at?: number | null;
+  previous_text?: string | null;
 }
 
 function formatFileSize(bytes?: number | null): string {
@@ -260,18 +266,73 @@ function MediaFileIcon({ meta }: { meta: ReturnType<typeof getFileMeta> }) {
   );
 }
 
+function MessageStatusTicks({
+  status,
+  isDark = false
+}: {
+  status?: string | null;
+  isDark?: boolean;
+}) {
+  const normalized = (status || '').toLowerCase();
+  const isRead = normalized === 'read' || normalized === 'played';
+  const isDelivered = normalized === 'delivered' || isRead;
+  const mutedColor = isDark ? '#8696A0' : '#667781';
+  const strokeColor = isRead ? '#53BDEB' : mutedColor;
+  const title = isRead ? 'Read' : isDelivered ? 'Delivered' : 'Sent';
+
+  if (!isDelivered) {
+    return (
+      <span title={title} style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+        <svg width="12" height="11" viewBox="0 0 13 12" fill="none" aria-hidden="true">
+          <path
+            d="M1.5 6.4L4.7 9.6L11.2 2.4"
+            stroke={strokeColor}
+            strokeWidth="1.65"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+    );
+  }
+
+  return (
+    <span title={title} style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+      <svg width="16" height="11" viewBox="0 0 18 12" fill="none" aria-hidden="true">
+        <path
+          d="M1.5 6.4L4.7 9.6L11.2 2.4"
+          stroke={strokeColor}
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M6.4 6.4L9.6 9.6L16.2 2.4"
+          stroke={strokeColor}
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
 function ImageMediaPreview({
   message,
   meta,
   apiBase,
-  isDark = false
+  isDark = false,
+  onPreview
 }: {
   message: Message;
   meta: ReturnType<typeof getFileMeta>;
   apiBase: string;
   isDark?: boolean;
+  onPreview?: (info: { url: string; downloadUrl: string; fileName: string }) => void;
 }) {
   const [failed, setFailed] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const filename = encodeURIComponent(meta.fileName);
   const mediaUrl = `${apiBase}/api/media/${encodeURIComponent(message.id)}?filename=${filename}`;
   const downloadUrl = `${mediaUrl}&download=1`;
@@ -285,13 +346,34 @@ function ImageMediaPreview({
   }
 
   return (
-    <div style={{ position: 'relative', width: 'fit-content', maxWidth: '100%', margin: '2px 0 4px' }}>
-      <a
-        href={mediaUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`Open ${meta.fileName}`}
-        style={{ display: 'block', lineHeight: 0, borderRadius: '10px', overflow: 'hidden' }}
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        position: 'relative',
+        display: 'inline-block',
+        maxWidth: '100%',
+        margin: '2px 0 4px'
+      }}
+    >
+      <button
+        type="button"
+        onClick={e => {
+          e.stopPropagation();
+          onPreview?.({ url: mediaUrl, downloadUrl, fileName: meta.fileName });
+        }}
+        aria-label={`Preview ${meta.fileName}`}
+        style={{
+          display: 'block',
+          padding: 0,
+          border: 'none',
+          background: 'transparent',
+          cursor: 'zoom-in',
+          lineHeight: 0,
+          borderRadius: '10px',
+          overflow: 'hidden',
+          maxWidth: '100%'
+        }}
       >
         <img
           src={mediaUrl}
@@ -303,18 +385,19 @@ function ImageMediaPreview({
             display: 'block',
             width: 'auto',
             height: 'auto',
-            maxWidth: 'min(280px, 100%)',
+            maxWidth: 'min(330px, 100%)',
             maxHeight: '320px',
             objectFit: 'contain',
             borderRadius: '10px'
           }}
         />
-      </a>
+      </button>
       <a
         href={downloadUrl}
         download={meta.fileName}
         title={`Download ${meta.fileName}`}
         aria-label={`Download ${meta.fileName}`}
+        onClick={e => e.stopPropagation()}
         style={{
           position: 'absolute',
           top: '8px',
@@ -325,10 +408,13 @@ function ImageMediaPreview({
           width: '30px',
           height: '30px',
           borderRadius: '50%',
-          color: '#334155',
-          background: isDark ? '#E2E8F0' : '#FFFFFF',
-          boxShadow: '0 1px 5px rgba(0,0,0,0.22)',
-          textDecoration: 'none'
+          color: isDark ? '#E9EDEF' : '#1E293B',
+          background: isDark ? 'rgba(17, 27, 33, 0.82)' : 'rgba(255, 255, 255, 0.92)',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.28)',
+          textDecoration: 'none',
+          opacity: hovered ? 1 : 0,
+          pointerEvents: hovered ? 'auto' : 'none',
+          transition: 'opacity 0.16s ease'
         }}
       >
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -416,6 +502,7 @@ function DocumentMediaCard({
         rel="noopener noreferrer"
         download={meta.fileName}
         title={`Download ${meta.fileName}`}
+        onClick={e => e.stopPropagation()}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -468,7 +555,8 @@ function CustomSelect({
   searchable = false,
   searchPlaceholder = 'Search...',
   searchMatchMode = 'includes',
-  menuMaxHeight
+  menuMaxHeight,
+  footerAction
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -479,6 +567,7 @@ function CustomSelect({
   searchPlaceholder?: string;
   searchMatchMode?: 'includes' | 'prefix';
   menuMaxHeight?: number;
+  footerAction?: { label: string; onClick: () => void };
 }) {
   const [open, setOpen] = useState(false);
   const [openUp, setOpenUp] = useState(false);
@@ -530,11 +619,11 @@ function CustomSelect({
   };
 
   const selectedOption = options.find(opt => opt.value === value);
-  const normalizedSearch = searchQuery.trimStart().toLowerCase();
+  const normalizedSearch = searchQuery.trimStart().toLowerCase().replace(/^~\s*/, '');
   const visibleOptions = searchable && normalizedSearch
     ? options.filter(opt => {
         if (!opt.value) return false;
-        const hay = (opt.searchText || opt.label || '').trim().toLowerCase();
+        const hay = (opt.searchText || opt.label || '').trim().toLowerCase().replace(/^~\s*/, '');
         return searchMatchMode === 'prefix'
           ? hay.startsWith(normalizedSearch)
           : hay.includes(normalizedSearch);
@@ -627,6 +716,35 @@ function CustomSelect({
               })
             )}
           </div>
+          {footerAction && (
+            <div
+              style={{
+                flexShrink: 0,
+                borderTop: '1px solid #EDF2EF',
+                padding: '4px',
+                background: '#F8FBF9'
+              }}
+              onMouseDown={e => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="custom-select-option"
+                style={{
+                  color: '#008069',
+                  fontWeight: 700,
+                  justifyContent: 'center',
+                  background: '#ECFDF5',
+                  borderRadius: '8px'
+                }}
+                onClick={() => {
+                  setOpen(false);
+                  footerAction.onClick();
+                }}
+              >
+                {footerAction.label}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -648,6 +766,7 @@ interface ContactSuggestion {
   jid: string;
   lid: string;
   aliases?: string;
+  avatar_ver?: number;
 }
 
 interface GroupAlert {
@@ -666,9 +785,25 @@ interface GroupAlert {
   reply_type?: 'quoted' | 'mention' | 'untagged' | 'manual' | null;
   reply_msg_id?: string | null;
   reply_sender?: string | null;
+  reply_sender_jid?: string | null;
+  is_owner_reply?: boolean;
+  owner_jid?: string | null;
   reply_text?: string | null;
   replied_at?: number | null;
   llm_verified?: number;
+  is_edited?: number | boolean;
+  edited_at?: number | null;
+  previous_message_text?: string | null;
+  reply_is_edited?: number | boolean;
+  reply_edited_at?: number | null;
+  previous_reply_text?: string | null;
+}
+
+interface CustomMentionTarget {
+  name: string;
+  phone?: string | null;
+  jid?: string | null;
+  lid?: string | null;
 }
 
 interface Rule {
@@ -681,6 +816,8 @@ interface Rule {
   delay_sec: number;
   enabled: number;
   mention?: string;
+  mention_targets?: CustomMentionTarget[];
+  target_chats?: string[];
 }
 
 interface TriggerLog {
@@ -790,9 +927,10 @@ function Avatar({
 }
 
 function formatPhoneNumber(num?: string | null): string {
-  if (!num) return '+91 88639 43053';
+  if (!num) return '';
   if (/[a-zA-Z]/.test(num)) return num;
   const digits = num.replace(/\D/g, '');
+  if (!digits) return '';
   if (digits.length === 12 && digits.startsWith('91')) {
     return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
   }
@@ -809,21 +947,25 @@ export default function Home() {
   // Default landing page is 'connect' until an account is linked
   const [tab, setTab] = useState<Tab>('connect');
   const [connectionStatus, setConnectionStatus] = useState<{
+    authenticated?: boolean;
+    pairingInProgress?: boolean;
     state: string;
     user?: string | null;
     phone?: string | null;
     qrDataUrl?: string | null;
-    owner?: { name: string; phone: string; lid?: string };
+    owner?: { userId?: string | null; name: string; phone: string; lid?: string } | null;
   }>({ state: 'connecting' });
 
   const [ownerInfo, setOwnerInfo] = useState<{
+    userId?: string;
     name: string;
     phone: string;
     lid?: string;
   }>({
-    name: 'Naveen Kumar',
-    phone: '+91 88639 43053',
-    lid: '24193718611969'
+    userId: '',
+    name: '',
+    phone: '',
+    lid: ''
   });
 
   const [stats, setStats] = useState<Stats>({
@@ -853,6 +995,28 @@ export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [chatSearch, setChatSearch] = useState('');
   const [replyText, setReplyText] = useState('');
+  const [replyingToMsg, setReplyingToMsg] = useState<Message | null>(null);
+  const [isSendingReply, setIsSendingReply] = useState(false);
+  const [inboxSendError, setInboxSendError] = useState('');
+  const [activeMessageMenuId, setActiveMessageMenuId] = useState<string | null>(null);
+  const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    downloadUrl: string;
+    fileName: string;
+    sender?: string;
+    timestamp?: number;
+  } | null>(null);
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [showGroupComposeModal, setShowGroupComposeModal] = useState(false);
+  const [composeGroupJid, setComposeGroupJid] = useState('');
+  const [composeGroupMessages, setComposeGroupMessages] = useState<Message[]>([]);
+  const [composeLoadingMsgs, setComposeLoadingMsgs] = useState(false);
+  const [composeQuotedMsgId, setComposeQuotedMsgId] = useState('');
+  const [composeMessageText, setComposeMessageText] = useState('');
+  const [isSendingCompose, setIsSendingCompose] = useState(false);
+  const [composeStatus, setComposeStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const composeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const minSpinnerUntilRef = useRef<number>(0);
   const pendingQrTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -862,12 +1026,16 @@ export default function Home() {
   const [pairLoading, setPairLoading] = useState(false);
   const [pairError, setPairError] = useState('');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [deleteDataOnLogout, setDeleteDataOnLogout] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [chatScope, setChatScope] = useState<ChatScope>('all');
   const [pendingScope, setPendingScope] = useState<ChatScope>('groups');
   const [chatScopeConfigured, setChatScopeConfigured] = useState<boolean>(true);
   const [showScopePrompt, setShowScopePrompt] = useState<boolean>(false);
   const [isApplyingScope, setIsApplyingScope] = useState<boolean>(false);
+  const scopePromptDismissedRef = useRef<boolean>(false);
+  const fetchSeqRef = useRef<number>(0);
   const [chatTheme, setChatTheme] = useState<'light' | 'dark'>('light');
   const [chatFilter, setChatFilter] = useState<'all' | 'direct' | 'group'>('all');
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState<boolean>(false);
@@ -887,6 +1055,7 @@ export default function Home() {
   const [directChatPreview, setDirectChatPreview] = useState<Chat | null>(null);
   const chatMessagesCacheRef = useRef<Map<string, Message[]>>(new Map());
   const chatScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollToBottomRef = useRef<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     state: 'completed',
     chatsCount: 0,
@@ -913,10 +1082,26 @@ export default function Home() {
     watchedPending?: number;
   }>({ total: 0, pending: 0, replied: 0, unansweredPending: 0, watchedPending: 0 });
   const [alertFilter, setAlertFilter] = useState<'all' | 'pending' | 'unanswered_2h' | 'watched_person' | 'replied'>('all');
+  const [showAlertConfig, setShowAlertConfig] = useState(false);
+  const [alertConfig, setAlertConfig] = useState<{
+    unansweredEnabled: boolean;
+    unansweredScope: 'watched' | 'all';
+    watchedEnabled: boolean;
+    thresholdHours: number;
+    scanDays: number;
+  }>({
+    unansweredEnabled: true,
+    unansweredScope: 'watched',
+    watchedEnabled: true,
+    thresholdHours: 2,
+    scanDays: 7
+  });
+  const [isSavingAlertConfig, setIsSavingAlertConfig] = useState(false);
   const [isScanningAlerts, setIsScanningAlerts] = useState(false);
   const [alertReplyTargetId, setAlertReplyTargetId] = useState<number | null>(null);
   const [alertReplyText, setAlertReplyText] = useState('');
   const [isSendingAlertReply, setIsSendingAlertReply] = useState(false);
+  const [expandedAlertIds, setExpandedAlertIds] = useState<Record<number, boolean>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditCounts, setAuditCounts] = useState<{
     total: number;
@@ -931,10 +1116,14 @@ export default function Home() {
   const [ruleName, setRuleName] = useState('');
   const [ruleKeyword, setRuleKeyword] = useState('');
   const [ruleMention, setRuleMention] = useState<string>('none');
+  const [ruleMentionTargets, setRuleMentionTargets] = useState<CustomMentionTarget[]>([]);
   const [ruleCondition, setRuleCondition] = useState('All chats');
+  const [ruleTargetChats, setRuleTargetChats] = useState<string[]>([]);
+  const [ruleTargetChatSearch, setRuleTargetChatSearch] = useState('');
   const [ruleAction, setRuleAction] = useState('Filter & Highlight');
   const [ruleTemplate, setRuleTemplate] = useState('Hello {name}, thanks for contacting us!');
   const [ruleDelay, setRuleDelay] = useState(0);
+  const [ruleBuilderError, setRuleBuilderError] = useState('');
 
   // Edit Rule Modal State
   const [editingRule, setEditingRule] = useState<Rule | null>(null);
@@ -942,12 +1131,35 @@ export default function Home() {
   const [editWords, setEditWords] = useState<string[]>([]);
   const [newWordInput, setNewWordInput] = useState('');
   const [editMention, setEditMention] = useState<string>('none');
+  const [editMentionTargets, setEditMentionTargets] = useState<CustomMentionTarget[]>([]);
   const [editCondition, setEditCondition] = useState('All chats');
+  const [editTargetChats, setEditTargetChats] = useState<string[]>([]);
+  const [editTargetChatSearch, setEditTargetChatSearch] = useState('');
   const [editAction, setEditAction] = useState('Filter & Highlight');
   const [editTemplate, setEditTemplate] = useState('');
   const [editDelay, setEditDelay] = useState(0);
   const [editEnabled, setEditEnabled] = useState(1);
+  const [editRuleError, setEditRuleError] = useState('');
   const [isSavingRule, setIsSavingRule] = useState(false);
+
+  // Group admins cache (for Group Admin mention filter) & Custom @Mention Modal
+  const [groupAdminsMap, setGroupAdminsMap] = useState<Record<string, Array<{ participant_jid: string; phone?: string | null; lid?: string | null; role?: string; name?: string | null }>>>({});
+  const [mentionModalTarget, setMentionModalTarget] = useState<'create' | 'edit' | null>(null);
+  const [mentionModalDraft, setMentionModalDraft] = useState<CustomMentionTarget[]>([]);
+  const [mentionModalContactPick, setMentionModalContactPick] = useState('');
+  const [mentionModalName, setMentionModalName] = useState('');
+  const [mentionModalPhone, setMentionModalPhone] = useState('');
+  const [mentionModalError, setMentionModalError] = useState('');
+
+  const openCustomMentionModal = (mode: 'create' | 'edit') => {
+    const initial = mode === 'create' ? ruleMentionTargets : editMentionTargets;
+    setMentionModalDraft(Array.isArray(initial) ? [...initial] : []);
+    setMentionModalContactPick('');
+    setMentionModalName('');
+    setMentionModalPhone('');
+    setMentionModalError('');
+    setMentionModalTarget(mode);
+  };
 
   const openEditRuleModal = (rule: Rule) => {
     setEditingRule(rule);
@@ -958,7 +1170,15 @@ export default function Home() {
     setEditWords(words);
     setNewWordInput('');
     setEditMention(rule.mention || 'none');
-    setEditCondition(rule.condition || 'All chats');
+    setEditMentionTargets(Array.isArray(rule.mention_targets) ? rule.mention_targets : []);
+    const hasTargets = Array.isArray(rule.target_chats) && rule.target_chats.length > 0;
+    const normalizedCond = hasTargets
+      ? 'Selected chats'
+      : (rule.condition === 'Chat is a group' ? 'Group chats only' : (rule.condition || 'All chats'));
+    setEditCondition(normalizedCond);
+    setEditTargetChats(hasTargets ? [...(rule.target_chats || [])] : []);
+    setEditTargetChatSearch('');
+    setEditRuleError('');
     setEditAction(rule.action || 'Filter & Highlight');
     setEditTemplate(rule.template || 'Hello {name}, thanks for contacting us!');
     setEditDelay(rule.delay_sec || 0);
@@ -972,7 +1192,7 @@ export default function Home() {
 
     const activeJid = selectedChatJidRef.current;
     const localMatches = activeJid
-      ? messages.filter(m => checkMessageMatchesRule(m.text, rule, activeJid.endsWith('@g.us'), ownerInfo).matched)
+      ? messages.filter(m => checkMessageMatchesRule(m.text, rule, activeJid.endsWith('@g.us'), ownerInfo, activeJid, m).matched)
       : [];
     if (localMatches.length > 0) {
       const latestLocal = localMatches[localMatches.length - 1];
@@ -1031,14 +1251,23 @@ export default function Home() {
   const handleSaveEditRule = async () => {
     if (!editingRule) return;
     if (!editName.trim()) {
-      alert('Please provide a rule name');
+      setEditRuleError('Please enter a rule name.');
       return;
     }
     if (editWords.length === 0 && editMention === 'none') {
-      alert('Please add at least one filter word or select an @mention filter');
+      setEditRuleError('Add at least one keyword or choose a @mention filter.');
+      return;
+    }
+    if (editMention === 'custom' && editMentionTargets.length === 0) {
+      setEditRuleError('Please add at least one person for the custom @mention filter.');
+      return;
+    }
+    if (editCondition === 'Selected chats' && editTargetChats.length === 0) {
+      setEditRuleError('Please select at least one group or chat, or switch Apply To to All chats / All group chats.');
       return;
     }
 
+    setEditRuleError('');
     setIsSavingRule(true);
     const keywordStr = editWords.join(', ');
 
@@ -1050,7 +1279,9 @@ export default function Home() {
           name: editName.trim(),
           keyword: keywordStr,
           mention: editMention,
+          mention_targets: editMention === 'custom' ? editMentionTargets : [],
           condition: editCondition,
+          target_chats: editCondition === 'Selected chats' ? editTargetChats : [],
           action: editAction,
           template: editTemplate,
           delay_sec: Number(editDelay) || 0,
@@ -1064,10 +1295,10 @@ export default function Home() {
         const updated = await fetch(`${API_BASE}/api/rules`).then(r => r.json());
         setRules(updated);
       }
+      fetchRuleSummaries();
       setEditingRule(null);
     } catch (err) {
       console.error('Failed to update rule:', err);
-      alert('Failed to update rule');
     } finally {
       setIsSavingRule(false);
     }
@@ -1155,8 +1386,12 @@ export default function Home() {
   }, [tab]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && selectedChatJid) {
-      localStorage.setItem('wautomate_selected_chat', selectedChatJid);
+    if (typeof window !== 'undefined') {
+      if (selectedChatJid) {
+        localStorage.setItem('wautomate_selected_chat', selectedChatJid);
+      } else {
+        localStorage.removeItem('wautomate_selected_chat');
+      }
     }
   }, [selectedChatJid]);
 
@@ -1173,17 +1408,25 @@ export default function Home() {
   }, [chatTheme]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && chats.length > 0) {
+    if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('wautomate_cached_chats', JSON.stringify(chats));
+        if (chats.length > 0) {
+          localStorage.setItem('wautomate_cached_chats', JSON.stringify(chats));
+        } else {
+          localStorage.removeItem('wautomate_cached_chats');
+        }
       } catch (e) {}
     }
   }, [chats]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && rules.length > 0) {
+    if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('wautomate_cached_rules', JSON.stringify(rules));
+        if (rules.length > 0) {
+          localStorage.setItem('wautomate_cached_rules', JSON.stringify(rules));
+        } else {
+          localStorage.removeItem('wautomate_cached_rules');
+        }
       } catch (e) {}
     }
   }, [rules]);
@@ -1197,12 +1440,71 @@ export default function Home() {
   }, [stats]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && ownerInfo) {
+    if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('wautomate_cached_owner', JSON.stringify(ownerInfo));
+        if (ownerInfo && (ownerInfo.name || ownerInfo.phone)) {
+          localStorage.setItem('wautomate_cached_owner', JSON.stringify(ownerInfo));
+        } else {
+          localStorage.removeItem('wautomate_cached_owner');
+        }
       } catch (e) {}
     }
   }, [ownerInfo]);
+
+  const resetAccountClientState = React.useCallback(() => {
+    setOwnerInfo({ userId: '', name: '', phone: '', lid: '' });
+    setChats([]);
+    setSelectedChatJid('');
+    selectedChatJidRef.current = '';
+    setMessages([]);
+    chatMessagesCacheRef.current.clear();
+    setDirectChatPreview(null);
+    setStats({
+      messagesSynced: 0,
+      activeRules: 0,
+      autoRepliesToday: 0,
+      deliveryRate: '100%',
+      weeklyActivity: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({
+        day,
+        count: 0,
+        heightPercent: 4
+      }))
+    });
+    setRules([]);
+    setRuleSummaries([]);
+    setSelectedRuleForDrilldown(null);
+    setDrilldownMatches([]);
+    setTriggerLogs([]);
+    setWatchedPeople([]);
+    setContactSuggestions([]);
+    setGroupAdminsMap({});
+    setAlerts([]);
+    setAlertCounts({ total: 0, pending: 0, replied: 0 });
+    setAuditLogs([]);
+    setAuditCounts({ total: 0, manualReplies: 0, alertsCreated: 0, alertsReplied: 0 });
+    setSyncHistory([]);
+    setSearchResults([]);
+    setSearchQuery('');
+    setSearchChatJid('');
+    setSearchSender('');
+    setSyncStatus({ state: 'idle', chatsCount: 0, messagesCount: 0, lastSyncedAt: null, message: 'Not synced' });
+    setChatScope('all');
+    setPendingScope('all');
+    setChatScopeConfigured(false);
+    setShowScopePrompt(false);
+    scopePromptDismissedRef.current = false;
+    fetchSeqRef.current += 1;
+
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem('wautomate_cached_chats');
+        localStorage.removeItem('wautomate_cached_rules');
+        localStorage.removeItem('wautomate_cached_stats');
+        localStorage.removeItem('wautomate_cached_owner');
+        localStorage.removeItem('wautomate_selected_chat');
+      } catch (e) {}
+    }
+  }, []);
 
   const fetchRuleSummaries = React.useCallback(() => {
     fetch(`${API_BASE}/api/rules/summary`)
@@ -1215,14 +1517,30 @@ export default function Home() {
 
   const fetchAlertsAndWatched = React.useCallback(async () => {
     try {
-      const [watchedRes, alertsRes] = await Promise.all([
+      const [watchedRes, alertsRes, configRes, adminsRes] = await Promise.all([
         fetch(`${API_BASE}/api/watched-people`).then(r => r.json()).catch(() => ({ people: [], contacts: [] })),
-        fetch(`${API_BASE}/api/alerts`).then(r => r.json()).catch(() => ({ alerts: [], counts: { total: 0, pending: 0, replied: 0 } }))
+        fetch(`${API_BASE}/api/alerts`).then(r => r.json()).catch(() => ({ alerts: [], counts: { total: 0, pending: 0, replied: 0 } })),
+        fetch(`${API_BASE}/api/alerts/config`).then(r => r.json()).catch(() => ({ unansweredEnabled: true, unansweredScope: 'watched', watchedEnabled: true, thresholdHours: 2, scanDays: 7 })),
+        fetch(`${API_BASE}/api/group-admins`).then(r => r.json()).catch(() => ({}))
       ]);
       if (Array.isArray(watchedRes?.people)) setWatchedPeople(watchedRes.people);
       if (Array.isArray(watchedRes?.contacts)) setContactSuggestions(watchedRes.contacts);
+      if (adminsRes && typeof adminsRes === 'object' && !Array.isArray(adminsRes)) {
+        setGroupAdminsMap(adminsRes);
+      }
       if (Array.isArray(alertsRes?.alerts)) setAlerts(alertsRes.alerts);
       if (alertsRes?.counts) setAlertCounts(alertsRes.counts);
+      const nextUnansweredEnabled = configRes.unansweredEnabled !== false;
+      setAlertConfig({
+        unansweredEnabled: nextUnansweredEnabled,
+        unansweredScope: configRes.unansweredScope === 'all' ? 'all' : 'watched',
+        watchedEnabled: configRes.watchedEnabled !== false,
+        thresholdHours: Number(configRes.thresholdHours) || 2,
+        scanDays: Number(configRes.scanDays) || 7
+      });
+      if (!nextUnansweredEnabled) {
+        setAlertFilter(prev => (prev === 'unanswered_2h' ? 'all' : prev));
+      }
     } catch (e) {
       console.error('Fetch alerts/watched error:', e);
     }
@@ -1249,6 +1567,7 @@ export default function Home() {
 
   // Fetch initial real data
   const fetchData = async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       const [statusRes, statsRes, chatsRes, rulesRes, triggersRes, summaryRes, syncHistoryRes] = await Promise.all([
         fetch(`${API_BASE}/api/status`).then(r => r.json()).catch(() => ({ state: 'connecting' })),
@@ -1259,16 +1578,23 @@ export default function Home() {
         fetch(`${API_BASE}/api/rules/summary`).then(r => r.json()).catch(() => []),
         fetch(`${API_BASE}/api/sync-history`).then(r => r.json()).catch(() => []),
       ]);
+      if (seq !== fetchSeqRef.current) return;
       if (Array.isArray(syncHistoryRes)) setSyncHistory(syncHistoryRes);
       fetchAlertsAndWatched();
       fetchAuditLogs();
 
       setConnectionStatus(statusRes);
+      if (statusRes.authenticated === false) {
+        resetAccountClientState();
+        setTab('connect');
+        return;
+      }
       if (statusRes.owner) {
         setOwnerInfo({
-          name: statusRes.owner.name || statusRes.user || 'Naveen Kumar',
-          phone: statusRes.owner.phone || statusRes.phone || '+91 88639 43053',
-          lid: statusRes.owner.lid || '24193718611969'
+          userId: statusRes.owner.userId || '',
+          name: statusRes.owner.name || statusRes.user || '',
+          phone: statusRes.owner.phone || statusRes.phone || '',
+          lid: statusRes.owner.lid || ''
         });
       } else if (statusRes.user) {
         setOwnerInfo(prev => ({ ...prev, name: statusRes.user }));
@@ -1284,9 +1610,15 @@ export default function Home() {
         else if (s === 'direct') setChatFilter('direct');
       }
       if (typeof statusRes.chatScopeConfigured === 'boolean') {
-        setChatScopeConfigured(statusRes.chatScopeConfigured);
-        if (statusRes.state === 'connected' && !statusRes.chatScopeConfigured) {
-          setShowScopePrompt(true);
+        if (statusRes.chatScopeConfigured) {
+          scopePromptDismissedRef.current = true;
+          setChatScopeConfigured(true);
+          setShowScopePrompt(false);
+        } else if (!scopePromptDismissedRef.current) {
+          setChatScopeConfigured(false);
+          if (statusRes.state === 'connected') {
+            setShowScopePrompt(true);
+          }
         }
       }
       // If already connected on load, switch to dashboard or retain cached tab
@@ -1299,6 +1631,7 @@ export default function Home() {
       if (Array.isArray(chatsRes) && chatsRes.length > 0) {
         setSelectedChatJid(prev => {
           if (prev && chatsRes.some((c: any) => c.jid === prev)) return prev;
+          pendingScrollToBottomRef.current = true;
           const savedChat = typeof window !== 'undefined' ? localStorage.getItem('wautomate_selected_chat') : null;
           if (savedChat && chatsRes.some((c: any) => c.jid === savedChat)) return savedChat;
           const firstActive = chatsRes.find((c: any) => (c.msg_count > 0 || (c.last_message && c.last_message.trim())) && !c.jid.includes('status@broadcast')) || chatsRes[0];
@@ -1381,21 +1714,35 @@ export default function Home() {
     eventSource.addEventListener('status', (e) => {
       try {
         const data = JSON.parse(e.data);
+        if (data.authenticated === false) {
+          resetAccountClientState();
+          setConnectionStatus(prev => ({ ...prev, ...data }));
+          setTab('connect');
+          return;
+        }
         if (data.owner) {
           setOwnerInfo({
-            name: data.owner.name || data.user || 'Naveen Kumar',
-            phone: data.owner.phone || data.phone || '+91 88639 43053',
-            lid: data.owner.lid || '24193718611969'
+            userId: data.owner.userId || '',
+            name: data.owner.name || data.user || '',
+            phone: data.owner.phone || data.phone || '',
+            lid: data.owner.lid || ''
           });
         } else if (data.user) {
           setOwnerInfo(prev => ({ ...prev, name: data.user }));
         }
+        let becameConnected = false;
         setConnectionStatus(prev => {
           if (data.state === 'connected' && prev.state !== 'connected') {
+            becameConnected = true;
+            setPairCode('');
+            setPairError('');
             setTab('dashboard'); // Auto-navigate to dashboard once successfully connected
           }
           return { ...prev, ...data };
         });
+        if (becameConnected) {
+          void fetchData();
+        }
         if (data.chatScope && ['groups', 'direct', 'all'].includes(data.chatScope)) {
           const s = data.chatScope as ChatScope;
           setChatScope(s);
@@ -1404,9 +1751,15 @@ export default function Home() {
           else if (s === 'direct') setChatFilter('direct');
         }
         if (typeof data.chatScopeConfigured === 'boolean') {
-          setChatScopeConfigured(data.chatScopeConfigured);
-          if (data.state === 'connected' && !data.chatScopeConfigured) {
-            setShowScopePrompt(true);
+          if (data.chatScopeConfigured) {
+            scopePromptDismissedRef.current = true;
+            setChatScopeConfigured(true);
+            setShowScopePrompt(false);
+          } else if (!scopePromptDismissedRef.current) {
+            setChatScopeConfigured(false);
+            if (data.state === 'connected') {
+              setShowScopePrompt(true);
+            }
           }
         }
       } catch (err) {}
@@ -1417,6 +1770,7 @@ export default function Home() {
         const data = JSON.parse(e.data);
         if (data.scope && ['groups', 'direct', 'all'].includes(data.scope)) {
           const s = data.scope as ChatScope;
+          scopePromptDismissedRef.current = true;
           setChatScope(s);
           setPendingScope(s);
           setChatScopeConfigured(true);
@@ -1439,11 +1793,11 @@ export default function Home() {
         const remaining = Math.max(0, minSpinnerUntilRef.current - Date.now());
         if (remaining > 0) {
           pendingQrTimerRef.current = setTimeout(() => {
-            setConnectionStatus(prev => ({ ...prev, qrDataUrl: data.qrDataUrl, state: 'qr_ready' }));
+            setConnectionStatus(prev => ({ ...prev, qrDataUrl: data.qrDataUrl, state: 'qr_ready', pairingInProgress: false }));
             setQrLoading(false);
           }, remaining);
         } else {
-          setConnectionStatus(prev => ({ ...prev, qrDataUrl: data.qrDataUrl, state: 'qr_ready' }));
+          setConnectionStatus(prev => ({ ...prev, qrDataUrl: data.qrDataUrl, state: 'qr_ready', pairingInProgress: false }));
           setQrLoading(false);
         }
       } catch (err) {}
@@ -1475,11 +1829,14 @@ export default function Home() {
           })
           .catch(() => {});
       }
-      if (selectedChatJidRef.current) {
-        fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(selectedChatJidRef.current)}`)
+      const activeChatJid = selectedChatJidRef.current;
+      if (activeChatJid) {
+        fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(activeChatJid)}`)
           .then(r => r.json())
           .then(msgs => {
+            if (selectedChatJidRef.current !== activeChatJid) return;
             const msgList = Array.isArray(msgs) ? msgs : [];
+            chatMessagesCacheRef.current.set(activeChatJid, msgList);
             setMessages(msgList);
             const container = chatScrollContainerRef.current;
             if (container) {
@@ -1543,15 +1900,20 @@ export default function Home() {
     if (!chatJid) return;
     if (targetMsgId) {
       pendingTargetScrollRef.current = targetMsgId;
+      pendingScrollToBottomRef.current = false;
       setTargetHighlightMsgId(targetMsgId);
     } else {
       pendingTargetScrollRef.current = null;
+      pendingScrollToBottomRef.current = true;
       setFilterRuleId(selectedRuleForDrilldownRef.current ? selectedRuleForDrilldownRef.current.id : null);
       setFilterMatchIdx(0);
       setFilterIsolateOnly(false);
       setTargetHighlightMsgId(null);
     }
     setReplyText('');
+    setReplyingToMsg(null);
+    setActiveMessageMenuId(null);
+    setInboxSendError('');
 
     // If chat is already selected, don't re-clear or show spinner (unless targetMsgId isn't loaded yet)
     if (selectedChatJid === chatJid && messages.length > 0 && (!targetMsgId || messages.some(m => m.id === targetMsgId))) {
@@ -1559,6 +1921,13 @@ export default function Home() {
         pendingTargetScrollRef.current = null;
         requestAnimationFrame(() => {
           matchedMsgRefsMap.current.get(targetMsgId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      } else {
+        requestAnimationFrame(() => {
+          if (chatScrollContainerRef.current && selectedChatJidRef.current === chatJid) {
+            chatScrollContainerRef.current.scrollTop = chatScrollContainerRef.current.scrollHeight;
+            setShowScrollBottomBtn(false);
+          }
         });
       }
       return;
@@ -1720,17 +2089,161 @@ export default function Home() {
     }
   }, [tab, searchQuery, searchFilter, searchType, searchChatJid, searchSender, searchDateFrom, searchDateTo]);
 
-  const handleSendMessage = async () => {
-    if (!replyText.trim() || !selectedChatJid) return;
-    const textToSend = replyText;
-    setReplyText('');
+  useEffect(() => {
+    if (!activeMessageMenuId && !previewImage) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (activeMessageMenuId && !target?.closest('[data-msg-menu-root="true"]')) {
+        setActiveMessageMenuId(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (previewImage) setPreviewImage(null);
+        if (activeMessageMenuId) setActiveMessageMenuId(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeMessageMenuId, previewImage]);
 
+  useEffect(() => {
+    if (!activeMessageMenuId) return;
+    const raf = requestAnimationFrame(() => {
+      const container = chatScrollContainerRef.current;
+      const bubble = document.querySelector('[data-msg-menu-root="true"]') as HTMLElement | null;
+      const popover = document.querySelector('[data-msg-menu-popover="true"]') as HTMLElement | null;
+      if (!container || !bubble) return;
+      const containerRect = container.getBoundingClientRect();
+      const bubbleRect = bubble.getBoundingClientRect();
+      const menuRect = popover ? popover.getBoundingClientRect() : bubbleRect;
+      if (menuRect.bottom > containerRect.bottom - 14) {
+        container.scrollBy({ top: menuRect.bottom - containerRect.bottom + 20, behavior: 'smooth' });
+      } else if (bubbleRect.top < containerRect.top + 12) {
+        container.scrollBy({ top: bubbleRect.top - containerRect.top - 16, behavior: 'smooth' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeMessageMenuId]);
+
+  const loadComposeGroupMessages = async (groupJid: string) => {
+    if (!groupJid) {
+      setComposeGroupMessages([]);
+      return;
+    }
+    setComposeLoadingMsgs(true);
     try {
-      await fetch(`${API_BASE}/api/send`, {
+      const msgs = await fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(groupJid)}`).then(r => r.json());
+      const list = Array.isArray(msgs) ? msgs : [];
+      setComposeGroupMessages(list.slice(-25).reverse());
+    } catch {
+      setComposeGroupMessages([]);
+    } finally {
+      setComposeLoadingMsgs(false);
+    }
+  };
+
+  const openGroupComposeModal = (preferredChatJid?: string) => {
+    const initialChat =
+      (preferredChatJid && chats.some(c => c.jid === preferredChatJid) ? preferredChatJid : '') ||
+      (selectedChatJid && chats.some(c => c.jid === selectedChatJid) ? selectedChatJid : '') ||
+      chats[0]?.jid ||
+      '';
+    setComposeGroupJid(initialChat);
+    setComposeQuotedMsgId('');
+    setComposeMessageText('');
+    setComposeStatus(null);
+    setShowGroupComposeModal(true);
+    if (initialChat) {
+      void loadComposeGroupMessages(initialChat);
+    } else {
+      setComposeGroupMessages([]);
+    }
+  };
+
+  const handleSendManualGroupReply = async () => {
+    if (!composeGroupJid || !composeMessageText.trim() || isSendingCompose) return;
+    setIsSendingCompose(true);
+    setComposeStatus(null);
+    const quoted = composeGroupMessages.find(m => m.id === composeQuotedMsgId);
+    try {
+      const res = await fetch(`${API_BASE}/api/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chatJid: selectedChatJid, text: textToSend }),
+        body: JSON.stringify({
+          chatJid: composeGroupJid,
+          text: composeMessageText.trim(),
+          ...(quoted
+            ? {
+                quotedMsgId: quoted.id,
+                quotedParticipant: quoted.participant || undefined,
+                quotedText: quoted.text || '',
+                quotedFromMe: Boolean(quoted.from_me)
+              }
+            : {})
+        })
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setComposeStatus({ type: 'error', text: data?.error || 'Failed to send manual reply.' });
+        return;
+      }
+      const groupName = chats.find(c => c.jid === composeGroupJid)?.name || 'group';
+      setComposeMessageText('');
+      setComposeQuotedMsgId('');
+      setComposeStatus({ type: 'success', text: `Manual reply sent to ${groupName}.` });
+      void loadComposeGroupMessages(composeGroupJid);
+      void fetchAlertsAndWatched();
+      if (tab === 'audit') void fetchAuditLogs();
+      if (selectedChatJid === composeGroupJid) {
+        const msgs = await fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(composeGroupJid)}`).then(r => r.json());
+        if (Array.isArray(msgs)) setMessages(msgs);
+      }
+    } catch {
+      setComposeStatus({ type: 'error', text: 'Network error while sending manual reply.' });
+    } finally {
+      setIsSendingCompose(false);
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!replyText.trim() || !selectedChatJid || isSendingReply) return;
+    const textToSend = replyText;
+    const quoteTarget = replyingToMsg;
+    setIsSendingReply(true);
+    setInboxSendError('');
+
+    try {
+      const res = await fetch(`${API_BASE}/api/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chatJid: selectedChatJid,
+          text: textToSend,
+          ...(quoteTarget
+            ? {
+                quotedMsgId: quoteTarget.id,
+                quotedParticipant: quoteTarget.participant || undefined,
+                quotedText: quoteTarget.text || '',
+                quotedFromMe: Boolean(quoteTarget.from_me)
+              }
+            : {})
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setInboxSendError(data?.error || 'Failed to send message.');
+        return;
+      }
+      setReplyText('');
+      setReplyingToMsg(null);
+      if (replyTextareaRef.current) {
+        replyTextareaRef.current.style.height = 'auto';
+      }
       const msgs = await fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(selectedChatJid)}`).then(r => r.json());
       const msgList = Array.isArray(msgs) ? msgs : [];
       setMessages(msgList);
@@ -1741,6 +2254,43 @@ export default function Home() {
       }, 30);
     } catch (e) {
       console.error('Send error:', e);
+      setInboxSendError('Network error while sending message.');
+    } finally {
+      setIsSendingReply(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msg: Message, scope: 'me' | 'everyone') => {
+    if (!msg?.id || !selectedChatJid || deletingMessageId) return;
+    setDeletingMessageId(msg.id);
+    setInboxSendError('');
+    try {
+      const res = await fetch(`${API_BASE}/api/messages/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messageId: msg.id,
+          chatJid: msg.chat_jid || selectedChatJid,
+          scope
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setInboxSendError(data?.error || 'Failed to delete message.');
+        return;
+      }
+      setActiveMessageMenuId(null);
+      if (replyingToMsg?.id === msg.id) setReplyingToMsg(null);
+      setMessages(prev => prev.filter(item => item.id !== msg.id));
+      void fetch(`${API_BASE}/api/chats`)
+        .then(r => r.json())
+        .then(list => { if (Array.isArray(list)) setChats(list); })
+        .catch(() => {});
+    } catch (e) {
+      console.error('Delete message error:', e);
+      setInboxSendError('Network error while deleting message.');
+    } finally {
+      setDeletingMessageId(null);
     }
   };
 
@@ -1796,13 +2346,22 @@ export default function Home() {
 
   const handleSaveRule = async () => {
     if (!ruleName.trim()) {
-      alert('Please provide a rule name');
+      setRuleBuilderError('Please enter a rule name.');
       return;
     }
     if (!ruleKeyword.trim() && ruleMention === 'none') {
-      alert('Please provide keywords or select a mention filter');
+      setRuleBuilderError('Enter at least one keyword or choose a @mention filter.');
       return;
     }
+    if (ruleMention === 'custom' && ruleMentionTargets.length === 0) {
+      setRuleBuilderError('Please add at least one person for the custom @mention filter.');
+      return;
+    }
+    if (ruleCondition === 'Selected chats' && ruleTargetChats.length === 0) {
+      setRuleBuilderError('Please select at least one group or chat, or choose All chats / All group chats.');
+      return;
+    }
+    setRuleBuilderError('');
     try {
       const res = await fetch(`${API_BASE}/api/rules`, {
         method: 'POST',
@@ -1811,23 +2370,30 @@ export default function Home() {
           name: ruleName.trim(),
           keyword: ruleKeyword.trim(),
           condition: ruleCondition,
+          target_chats: ruleCondition === 'Selected chats' ? ruleTargetChats : [],
           action: ruleAction,
           template: ruleTemplate,
           delay_sec: Number(ruleDelay) || 0,
           enabled: 1,
-          mention: ruleMention
+          mention: ruleMention,
+          mention_targets: ruleMention === 'custom' ? ruleMentionTargets : []
         }),
       });
       const data = await res.json().catch(() => ({}));
       setRuleName('');
       setRuleKeyword('');
       setRuleMention('none');
+      setRuleMentionTargets([]);
+      setRuleCondition('All chats');
+      setRuleTargetChats([]);
+      setRuleTargetChatSearch('');
       if (data.rules) {
         setRules(data.rules);
       } else {
         const updated = await fetch(`${API_BASE}/api/rules`).then(r => r.json());
         setRules(updated);
       }
+      fetchRuleSummaries();
     } catch (e) {
       console.error('Error saving rule:', e);
     }
@@ -1892,14 +2458,23 @@ export default function Home() {
     return (firstLetterMatch ? firstLetterMatch[0] : trimmed.charAt(0) || 'W').toUpperCase();
   };
 
-  const handleLogout = async () => {
-    if (!window.confirm('Are you sure you want to log out of your WhatsApp session?')) {
-      return;
-    }
+  const handleLogout = () => {
+    setDeleteDataOnLogout(false);
+    setShowLogoutModal(true);
+  };
+
+  const confirmLogout = async () => {
     setIsLoggingOut(true);
     try {
-      await fetch(`${API_BASE}/api/logout`, { method: 'POST' });
-      setConnectionStatus({ state: 'connecting' });
+      await fetch(`${API_BASE}/api/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteData: deleteDataOnLogout })
+      });
+      setShowLogoutModal(false);
+      setDeleteDataOnLogout(false);
+      resetAccountClientState();
+      setConnectionStatus({ state: 'connecting', authenticated: false });
       setTab('connect');
       await fetchData();
     } catch (err) {
@@ -1912,12 +2487,31 @@ export default function Home() {
   const handleSync = async () => {
     setIsSyncing(true);
     try {
-      const res = await fetch(`${API_BASE}/api/sync`, { method: 'POST' });
+      const activeChatJid = selectedChatJidRef.current;
+      const res = await fetch(`${API_BASE}/api/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatJid: activeChatJid || undefined })
+      });
       const data = await res.json();
       if (data.syncStatus) {
         setSyncStatus(data.syncStatus);
       }
+      if (Array.isArray(data.syncHistory)) {
+        setSyncHistory(data.syncHistory);
+      }
+      chatMessagesCacheRef.current.clear();
       await fetchData();
+      const targetChatJid = selectedChatJidRef.current || activeChatJid;
+      if (targetChatJid) {
+        const msgs = await fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(targetChatJid)}`)
+          .then(r => r.json())
+          .catch(() => null);
+        if (Array.isArray(msgs) && selectedChatJidRef.current === targetChatJid) {
+          chatMessagesCacheRef.current.set(targetChatJid, msgs);
+          setMessages(msgs);
+        }
+      }
     } catch (err) {
       console.error('Sync error:', err);
     } finally {
@@ -1926,6 +2520,9 @@ export default function Home() {
   };
 
   const handleApplyChatScopeAndSync = async (chosenScope: ChatScope, shouldSync = true) => {
+    scopePromptDismissedRef.current = true;
+    setShowScopePrompt(false);
+    setChatScopeConfigured(true);
     setIsApplyingScope(true);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -1949,13 +2546,12 @@ export default function Home() {
       chatMessagesCacheRef.current.clear();
 
       if (shouldSync) {
-        void handleSync();
+        await handleSync();
       } else {
-        void fetchData();
+        await fetchData();
       }
     } catch (err) {
       console.error('Chat scope update error:', err);
-      alert('Could not reach the local WhatsApp server to apply chat scope. Please refresh and try again.');
     } finally {
       clearTimeout(timeoutId);
       setIsApplyingScope(false);
@@ -1970,7 +2566,6 @@ export default function Home() {
     const phoneToAdd = watchPhone.trim() || picked?.phone || '';
 
     if (!nameToAdd && !phoneToAdd && !picked?.jid) {
-      alert('Please select a contact or enter a name / phone number');
       return;
     }
 
@@ -2012,7 +2607,7 @@ export default function Home() {
       const res = await fetch(`${API_BASE}/api/alerts/scan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ days: 30 })
+        body: JSON.stringify({ days: alertConfig.scanDays })
       });
       const data = await res.json().catch(() => ({}));
       if (Array.isArray(data.alerts)) setAlerts(data.alerts);
@@ -2021,6 +2616,36 @@ export default function Home() {
       console.error('Scan alerts error:', e);
     } finally {
       setIsScanningAlerts(false);
+    }
+  };
+
+  const handleSaveAlertConfig = async () => {
+    setIsSavingAlertConfig(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/alerts/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(alertConfig)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.success) {
+        const nextUnansweredEnabled = data.config.unansweredEnabled !== false;
+        setAlertConfig({
+          unansweredEnabled: nextUnansweredEnabled,
+          unansweredScope: data.config.unansweredScope === 'all' ? 'all' : 'watched',
+          watchedEnabled: data.config.watchedEnabled !== false,
+          thresholdHours: data.config.thresholdHours,
+          scanDays: data.config.scanDays
+        });
+        if (!nextUnansweredEnabled) {
+          setAlertFilter(prev => (prev === 'unanswered_2h' ? 'all' : prev));
+        }
+        setShowAlertConfig(false);
+      }
+    } catch (e) {
+      console.error('Save alert config error:', e);
+    } finally {
+      setIsSavingAlertConfig(false);
     }
   };
 
@@ -2058,6 +2683,19 @@ export default function Home() {
   const groupChats = chats.filter(c => Boolean(c.is_group ?? c.jid.endsWith('@g.us')));
   const directChats = chats.filter(c => !Boolean(c.is_group ?? c.jid.endsWith('@g.us')));
 
+  const trimmedChatQuery = chatSearch.trim().toLowerCase();
+  const cleanChatQuery = trimmedChatQuery.replace(/^~\s*/, '');
+  const escapedChatQuery = cleanChatQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordBoundaryChatRegex = escapedChatQuery ? new RegExp(`(^|\\s)${escapedChatQuery}`) : null;
+  const getChatSearchRank = (c: Chat) => {
+    const rawNameLower = (c.name || '').trim().toLowerCase();
+    const nameLower = trimmedChatQuery.startsWith('~') ? rawNameLower : rawNameLower.replace(/^~\s*/, '');
+    if (nameLower.startsWith(cleanChatQuery)) return 0;
+    if (wordBoundaryChatRegex && wordBoundaryChatRegex.test(nameLower)) return 1;
+    if (nameLower.includes(cleanChatQuery)) return 2;
+    return 3;
+  };
+
   const filteredChats = chats
     .filter(c => {
       const isGroup = Boolean(c.is_group ?? c.jid.endsWith('@g.us'));
@@ -2065,24 +2703,156 @@ export default function Home() {
       if (chatFilter === 'direct') return !isGroup;
       return true;
     })
-    .filter(c => (c.name || c.jid).toLowerCase().includes(chatSearch.toLowerCase()))
-    .sort((a, b) => (b.last_message_time || 0) - (a.last_message_time || 0));
+    .filter(c => {
+      if (!trimmedChatQuery) return true;
+      return (
+        (c.name || '').toLowerCase().includes(trimmedChatQuery) ||
+        (c.display_jid || '').toLowerCase().includes(trimmedChatQuery) ||
+        c.jid.toLowerCase().includes(trimmedChatQuery)
+      );
+    })
+    .sort((a, b) => {
+      if (trimmedChatQuery) {
+        const rankDiff = getChatSearchRank(a) - getChatSearchRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        const aHasMsgs = (a.msg_count || 0) > 0 ? 1 : 0;
+        const bHasMsgs = (b.msg_count || 0) > 0 ? 1 : 0;
+        if (aHasMsgs !== bHasMsgs) return bHasMsgs - aHasMsgs;
+      }
+      return (b.last_message_time || 0) - (a.last_message_time || 0);
+    });
+
+  const checkTargetsMentioned = (
+    text: string,
+    targets: Array<{ name?: string | null; phone?: string | null; jid?: string | null; lid?: string | null }>,
+    msg?: Message
+  ) => {
+    if (!targets.length) return false;
+    const lower = text.toLowerCase();
+    const msgMentionsLower = (msg?.mentions || []).map(m => m.toLowerCase());
+    const mentionTargetJids = Object.values(msg?.mention_targets || {}).map(v => String(v).replace(/[^0-9]/g, '')).filter(Boolean);
+
+    for (const t of targets) {
+      const cleanName = String(t.name || '').replace(/^~\s*/, '').trim().toLowerCase();
+      if (cleanName && !/^\d+$/.test(cleanName)) {
+        if (lower.includes(`@${cleanName}`)) return true;
+        if (msgMentionsLower.some(m => m.toLowerCase() === cleanName)) return true;
+        const firstWord = cleanName.split(/\s+/)[0];
+        if (firstWord && firstWord.length >= 3 && lower.includes(`@${firstWord}`)) return true;
+      }
+      const digitsList = [t.phone, t.lid, t.jid]
+        .map(v => String(v || '').split('@')[0].split(':')[0].replace(/\D/g, ''))
+        .filter(Boolean);
+      for (const d of digitsList) {
+        if (lower.includes(`@${d}`) || lower.includes(d)) return true;
+        if (d.length >= 10 && lower.includes(d.slice(-10))) return true;
+        if (mentionTargetJids.some(mj => mj === d || (mj.length >= 10 && d.length >= 10 && mj.slice(-10) === d.slice(-10)))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const isSingleMentionMatched = (
+    mentionName: string,
+    targetJid: string | undefined,
+    rulesToCheck: Rule[],
+    owner: { name: string; phone: string; lid?: string },
+    chatJid?: string
+  ) => {
+    if (!mentionName || !rulesToCheck.length) return false;
+    const cleanMention = mentionName.replace(/^~\s*/, '').trim().toLowerCase();
+    const targetDigits = String(targetJid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+    const mentionAsText = `@${mentionName}`;
+    const pseudoMsg = targetJid ? ({ mention_targets: { [mentionName]: targetJid } } as unknown as Message) : undefined;
+
+    for (const r of rulesToCheck) {
+      if (r.enabled !== 1) continue;
+      const mType = r.mention || 'none';
+      if (mType === 'none') continue;
+      if (mType === 'anyone') return true;
+      if (mType === 'all' && /^(?:all|everyone|here|channel)$/i.test(cleanMention)) return true;
+      if (mType === 'owner') {
+        if (/^(?:me|you)$/i.test(cleanMention)) return true;
+        if (checkTargetsMentioned(mentionAsText, [{ name: owner.name, phone: owner.phone, lid: owner.lid }], pseudoMsg)) {
+          return true;
+        }
+      }
+      if (mType === 'group_admin' && chatJid && chatJid.endsWith('@g.us')) {
+        const admins = groupAdminsMap[chatJid] || [];
+        if (checkTargetsMentioned(
+          mentionAsText,
+          admins.map(a => ({ name: a.name, phone: a.phone, jid: a.participant_jid, lid: a.lid })),
+          pseudoMsg
+        )) {
+          return true;
+        }
+      }
+      if (mType === 'custom') {
+        if (checkTargetsMentioned(mentionAsText, r.mention_targets || [], pseudoMsg)) {
+          return true;
+        }
+        if (targetDigits && (r.mention_targets || []).some(t => {
+          const td = [t.phone, t.lid, t.jid].map(v => String(v || '').split('@')[0].split(':')[0].replace(/\D/g, '')).filter(Boolean);
+          return td.some(d => d === targetDigits || (d.length >= 10 && targetDigits.length >= 10 && d.slice(-10) === targetDigits.slice(-10)));
+        })) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const getRuleMentionHighlightTerms = (
+    rulesToCheck: Rule[],
+    owner: { name: string; phone: string; lid?: string },
+    chatJid?: string
+  ) => {
+    const terms: string[] = [];
+    for (const r of rulesToCheck) {
+      const mType = r.mention || 'none';
+      if (mType === 'all') {
+        terms.push('@all', '@everyone', '@here', '@channel');
+      } else if (mType === 'owner') {
+        if (owner.name) terms.push(`@${owner.name.trim()}`);
+        terms.push('@me', '@you');
+      } else if (mType === 'group_admin' && chatJid && chatJid.endsWith('@g.us')) {
+        for (const adm of groupAdminsMap[chatJid] || []) {
+          if (adm.name) terms.push(`@${adm.name.trim()}`);
+        }
+      } else if (mType === 'custom') {
+        for (const t of r.mention_targets || []) {
+          if (t.name) terms.push(`@${t.name.replace(/^~\s*/, '').trim()}`);
+        }
+      }
+    }
+    return terms;
+  };
 
   const checkMessageMatchesRule = (
     text: string,
     rule: Rule,
     isGroup: boolean,
-    owner: { name: string; phone: string; lid?: string }
+    owner: { name: string; phone: string; lid?: string },
+    chatJid?: string,
+    msg?: Message
   ) => {
     if (rule.enabled !== 1) return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
     if (!text || !text.trim()) return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
 
-    // Condition check
-    if (rule.condition && rule.condition.includes('not a group') && isGroup) {
-      return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
-    }
-    if (rule.condition && rule.condition.includes('group') && !rule.condition.includes('not a group') && !isGroup) {
-      return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
+    // Target chats / Condition check
+    if (Array.isArray(rule.target_chats) && rule.target_chats.length > 0) {
+      if (!chatJid || !rule.target_chats.includes(chatJid)) {
+        return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
+      }
+    } else {
+      if (rule.condition && rule.condition.includes('not a group') && isGroup) {
+        return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
+      }
+      if (rule.condition && rule.condition.includes('group') && !rule.condition.includes('not a group') && !isGroup) {
+        return { matched: false, matchedKeywords: [] as string[], matchedMention: false };
+      }
     }
 
     const lower = text.toLowerCase();
@@ -2121,6 +2891,17 @@ export default function Home() {
       }
     } else if (mentionType === 'anyone') {
       matchedMention = /@(?:\+?[0-9\s]{8,20}|[A-Za-z0-9_.-]+)/.test(text);
+    } else if (mentionType === 'group_admin') {
+      if (isGroup && chatJid) {
+        const admins = groupAdminsMap[chatJid] || [];
+        matchedMention = checkTargetsMentioned(
+          text,
+          admins.map(a => ({ name: a.name, phone: a.phone, jid: a.participant_jid, lid: a.lid })),
+          msg
+        );
+      }
+    } else if (mentionType === 'custom') {
+      matchedMention = checkTargetsMentioned(text, rule.mention_targets || [], msg);
     }
 
     let matched = false;
@@ -2157,7 +2938,7 @@ export default function Home() {
       let hasMentions = false;
 
       for (const msg of messages) {
-        const res = checkMessageMatchesRule(msg.text, r, isChatGroup, ownerInfo);
+        const res = checkMessageMatchesRule(msg.text, r, isChatGroup, ownerInfo, selectedChat.jid, msg);
         if (res.matched) {
           count++;
           matchingMessageIds.add(msg.id);
@@ -2178,7 +2959,251 @@ export default function Home() {
     }
 
     return items;
-  }, [selectedChat, messages, rules, isChatGroup, ownerInfo]);
+  }, [selectedChat, messages, rules, isChatGroup, ownerInfo, groupAdminsMap]);
+
+  const formatRuleMentionLabel = (rule: Rule, compact = false) => {
+    const m = rule.mention || 'none';
+    if (m === 'all') return compact ? '@All' : '@all / @everyone';
+    if (m === 'owner') return compact ? `@${ownerInfo.name || 'Owner'}` : `@${ownerInfo.name || 'Owner'} (Account Owner)`;
+    if (m === 'group_admin') return compact ? '@Group Admin' : 'Group Admins (@admin in that group)';
+    if (m === 'custom') {
+      const list = Array.isArray(rule.mention_targets) ? rule.mention_targets : [];
+      if (!list.length) return compact ? '@Custom' : 'Custom @mention';
+      if (compact) {
+        return list.length === 1 ? `@${list[0].name}` : `@${list[0].name} +${list.length - 1}`;
+      }
+      return list.map(t => (t.phone ? `@${t.name} (${formatPhoneNumber(t.phone)})` : `@${t.name}`)).join(', ');
+    }
+    return compact ? '@Anyone' : 'Any person (@...)';
+  };
+
+  const formatRuleApplyToLabel = (rule: Rule) => {
+    const targets = Array.isArray(rule.target_chats) ? rule.target_chats : [];
+    if (targets.length > 0) {
+      const names = targets
+        .map(jid => chats.find(c => c.jid === jid)?.name || jid.split('@')[0])
+        .slice(0, 2);
+      return targets.length > 2
+        ? `${targets.length} selected (${names.join(', ')} +${targets.length - 2})`
+        : `${targets.length === 1 ? '1 selected' : `${targets.length} selected`} (${names.join(', ')})`;
+    }
+    if (rule.condition === 'Chat is a group' || rule.condition === 'Group chats only') return 'All group chats';
+    if (rule.condition === 'Chat is not a group' || rule.condition === 'Direct chats only') return 'Direct messages only';
+    return rule.condition || 'All chats';
+  };
+
+  const getMentionSelectOptions = (targets: CustomMentionTarget[], detailed = false): SelectOption[] => {
+    const opts: SelectOption[] = [
+      { value: 'none', label: detailed ? 'No mention filter (Match by keywords only)' : 'No mention filter (Any message)' },
+      { value: 'all', label: detailed ? 'Mentions @all / @everyone (Group broadcasts)' : 'Mentions @all / @everyone' },
+      {
+        value: 'owner',
+        label: detailed
+          ? `Mentions Account Owner (${ownerInfo.name ? `${ownerInfo.name}${ownerInfo.phone ? ` · ${formatPhoneNumber(ownerInfo.phone)}` : ''}` : 'Not Connected'})`
+          : `Mentions Owner (${ownerInfo.name || 'Account Owner'})`
+      },
+      { value: 'group_admin', label: 'Mentions Group Admin (Any admin in that group)' },
+      { value: 'anyone', label: 'Mentions any person (@...)' }
+    ];
+    if (targets.length > 0) {
+      const preview = targets.slice(0, 2).map(t => `@${t.name}`).join(', ') + (targets.length > 2 ? ` +${targets.length - 2}` : '');
+      opts.push({ value: 'custom', label: `Custom @mention (${preview})` });
+    }
+    return opts;
+  };
+
+  const renderCustomMentionChips = (
+    targets: CustomMentionTarget[],
+    onRemove: (idx: number) => void,
+    onEditClick: () => void
+  ) => (
+    <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+        {targets.map((t, idx) => (
+          <span
+            key={`${t.jid || t.phone || t.name}-${idx}`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              background: '#ECFDF5',
+              color: '#065F46',
+              border: '1px solid #A7F3D0',
+              borderRadius: '9999px',
+              padding: '3px 10px',
+              fontSize: '11.5px',
+              fontWeight: 600
+            }}
+          >
+            <span>@{t.name}{t.phone ? ` · ${formatPhoneNumber(t.phone)}` : ''}</span>
+            <button
+              type="button"
+              onClick={() => onRemove(idx)}
+              style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, fontSize: '12px', fontWeight: 700, lineHeight: 1 }}
+              title={`Remove ${t.name}`}
+            >
+              ✕
+            </button>
+          </span>
+        ))}
+      </div>
+      <div>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ height: '26px', padding: '0 10px', fontSize: '11px' }}
+          onClick={onEditClick}
+        >
+          + Add / Edit @Mention People
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderTargetChatPicker = ({
+    selectedJids,
+    onChange,
+    searchValue,
+    onSearchChange
+  }: {
+    selectedJids: string[];
+    onChange: (next: string[]) => void;
+    searchValue: string;
+    onSearchChange: (val: string) => void;
+  }) => {
+    const q = searchValue.trim().toLowerCase();
+    const eligibleChats = chats
+      .filter(c => c.jid && c.jid !== 'status@broadcast' && !c.jid.endsWith('@broadcast') && !c.jid.endsWith('@newsletter'))
+      .sort((a, b) => {
+        const ag = a.jid.endsWith('@g.us') ? 1 : 0;
+        const bg = b.jid.endsWith('@g.us') ? 1 : 0;
+        if (ag !== bg) return bg - ag;
+        return (b.last_message_time || 0) - (a.last_message_time || 0);
+      });
+    const filtered = eligibleChats.filter(c => {
+      if (!q) return true;
+      return (c.name || '').toLowerCase().includes(q) || (c.display_jid || '').toLowerCase().includes(q) || c.jid.toLowerCase().includes(q);
+    });
+    const toggleJid = (jid: string) => {
+      if (selectedJids.includes(jid)) {
+        onChange(selectedJids.filter(id => id !== jid));
+      } else {
+        onChange([...selectedJids, jid]);
+      }
+    };
+
+    return (
+      <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '8px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '10px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+          <span style={{ fontSize: '11px', fontWeight: 700, color: '#0B1F1A' }}>
+            {selectedJids.length === 0 ? 'Pick 1 or more groups / chats' : `${selectedJids.length} selected`}
+          </span>
+          {selectedJids.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              style={{ background: 'none', border: 'none', padding: 0, fontSize: '11px', fontWeight: 600, color: '#DC2626', cursor: 'pointer' }}
+            >
+              Clear all
+            </button>
+          )}
+        </div>
+
+        {selectedJids.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+            {selectedJids.map(jid => {
+              const chatObj = chats.find(c => c.jid === jid);
+              const label = chatObj?.name || jid.split('@')[0];
+              return (
+                <span
+                  key={jid}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    background: '#DCFCE7',
+                    color: '#166534',
+                    border: '1px solid #86EFAC',
+                    borderRadius: '9999px',
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    fontWeight: 600
+                  }}
+                >
+                  <span>{label}</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleJid(jid)}
+                    style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, fontSize: '11px', fontWeight: 700, lineHeight: 1 }}
+                  >
+                    ✕
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        <input
+          type="text"
+          className="in"
+          style={{ width: '100%', height: '32px', fontSize: '12px', background: '#FFFFFF' }}
+          placeholder="Search groups or chats..."
+          value={searchValue}
+          onChange={e => onSearchChange(e.target.value)}
+        />
+
+        <div style={{ maxHeight: '180px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px', paddingRight: '2px' }}>
+          {filtered.length === 0 ? (
+            <div className="mut" style={{ fontSize: '11.5px', textAlign: 'center', padding: '12px' }}>
+              No groups or chats match &quot;{searchValue}&quot;
+            </div>
+          ) : (
+            filtered.slice(0, 80).map(c => {
+              const checked = selectedJids.includes(c.jid);
+              const isGrp = Boolean(c.is_group ?? c.jid.endsWith('@g.us'));
+              return (
+                <label
+                  key={c.jid}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '6px 8px',
+                    borderRadius: '8px',
+                    background: checked ? '#ECFDF5' : '#FFFFFF',
+                    border: checked ? '1px solid #6EE7B7' : '1px solid #E2E8F0',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleJid(c.jid)}
+                    style={{ accentColor: '#008069', cursor: 'pointer', flexShrink: 0 }}
+                  />
+                  <Avatar
+                    jid={c.jid}
+                    initials={getInitials(c.name || 'W')}
+                    isGroup={isGrp}
+                    version={c.avatar_ver}
+                    forceLoad
+                    size={24}
+                  />
+                  <span style={{ flex: 1, minWidth: 0, fontSize: '12px', fontWeight: checked ? 600 : 500, color: '#0B1F1A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {c.name || c.jid}
+                  </span>
+                  <span style={{ fontSize: '10px', fontWeight: 600, padding: '1px 6px', borderRadius: '9999px', background: isGrp ? '#E0F2FE' : '#F1F5F9', color: isGrp ? '#0369A1' : '#475569', flexShrink: 0 }}>
+                    {isGrp ? 'Group' : 'Direct'}
+                  </span>
+                </label>
+              );
+            })
+          )}
+        </div>
+      </div>
+    );
+  };
 
   // Active filtered rule if user clicked one to filter messages in the conversation
   const [filterIsolateOnly, setFilterIsolateOnly] = useState<boolean>(false);
@@ -2220,6 +3245,89 @@ export default function Home() {
       if (timer) clearTimeout(timer);
     };
   }, [targetHighlightMsgId, isChatLoading, messages]);
+
+  useEffect(() => {
+    if (tab !== 'inbox' || !selectedChatJid || isChatLoading || messages.length === 0) return;
+    if (pendingTargetScrollRef.current || !pendingScrollToBottomRef.current) return;
+
+    const snapToBottom = () => {
+      const container = chatScrollContainerRef.current;
+      if (container && selectedChatJidRef.current === selectedChatJid && !pendingTargetScrollRef.current) {
+        container.scrollTop = container.scrollHeight;
+        setShowScrollBottomBtn(false);
+      }
+    };
+
+    snapToBottom();
+    const frame = requestAnimationFrame(snapToBottom);
+    const timer1 = setTimeout(snapToBottom, 60);
+    const timer2 = setTimeout(() => {
+      snapToBottom();
+      pendingScrollToBottomRef.current = false;
+    }, 220);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+    };
+  }, [tab, selectedChatJid, isChatLoading, messages]);
+
+  const buildChatSelectOptions = (
+    chatList: Chat[],
+    { includeAllLabel, groupsOnly = false }: { includeAllLabel?: string; groupsOnly?: boolean } = {}
+  ): SelectOption[] => {
+    const filtered = chatList.filter(c => {
+      if (!c?.jid || c.jid === 'status@broadcast' || c.jid.endsWith('@broadcast')) return false;
+      return groupsOnly ? c.jid.endsWith('@g.us') : true;
+    });
+
+    const sorted = filtered.slice().sort((a, b) => {
+      const aName = (a.name || a.jid).replace(/^~\s*/, '').trim();
+      const bName = (b.name || b.jid).replace(/^~\s*/, '').trim();
+      const aHasLetters = /[a-zA-Z\u0900-\u097F]/.test(aName);
+      const bHasLetters = /[a-zA-Z\u0900-\u097F]/.test(bName);
+      if (aHasLetters !== bHasLetters) return aHasLetters ? -1 : 1;
+      return aName.localeCompare(bName, undefined, { sensitivity: 'base' });
+    });
+
+    const opts: SelectOption[] = sorted.map(c => {
+      const isGroup = Boolean(c.is_group ?? c.jid.endsWith('@g.us'));
+      const displayName = c.name || c.jid;
+      const subline = isGroup
+        ? 'Group · WhatsApp'
+        : (c.display_jid || formatPhoneNumber(c.jid));
+      return {
+        value: c.jid,
+        label: displayName,
+        searchText: `${displayName} ${subline !== displayName ? subline : ''}`.trim(),
+        optionContent: (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '9px', flex: 1, minWidth: 0 }}>
+            <Avatar
+              jid={c.jid}
+              initials={getInitials(displayName)}
+              isGroup={isGroup}
+              version={c.avatar_ver}
+              forceLoad
+              size={34}
+            />
+            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.3 }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                {displayName}
+              </span>
+              {subline && subline !== displayName && (
+                <span className="mut" style={{ fontSize: '11px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {subline}
+                </span>
+              )}
+            </div>
+          </div>
+        )
+      };
+    });
+
+    return includeAllLabel ? [{ value: '', label: includeAllLabel }, ...opts] : opts;
+  };
 
   const displayedMessages = activeFilteredRuleItem && filterIsolateOnly
     ? matchingMessagesInChat
@@ -2301,6 +3409,97 @@ export default function Home() {
     );
   };
 
+  const renderWhatsAppFormatted = (text: string, keywords = '', depth = 0): React.ReactNode => {
+    if (!text) return text;
+    if (depth >= 4) return highlightKeyword(text, keywords);
+
+    const tokenRegex = /(```[\s\S]+?```|`[^`\n]+`|(?<![A-Za-z0-9_])\*(\S(?:[^\n*]*?\S)?)\*(?![A-Za-z0-9_])|(?<![A-Za-z0-9])_(\S(?:[^\n_]*?\S)?)_(?![A-Za-z0-9])|(?<![A-Za-z0-9_])~(\S(?:[^\n~]*?\S)?)~(?![A-Za-z0-9_]))/g;
+    const out: React.ReactNode[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let partKey = 0;
+
+    while ((match = tokenRegex.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        out.push(
+          <React.Fragment key={`t-${partKey++}`}>
+            {highlightKeyword(text.slice(lastIndex, match.index), keywords)}
+          </React.Fragment>
+        );
+      }
+      const full = match[0];
+      if (full.startsWith('```') && full.endsWith('```')) {
+        const inner = full.slice(3, -3).replace(/^\n|\n$/g, '');
+        out.push(
+          <code
+            key={`c-${partKey++}`}
+            style={{
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '0.9em',
+              background: 'rgba(148, 163, 184, 0.16)',
+              padding: '2px 5px',
+              borderRadius: '4px'
+            }}
+          >
+            {highlightKeyword(inner, keywords)}
+          </code>
+        );
+      } else if (full.startsWith('`') && full.endsWith('`')) {
+        out.push(
+          <code
+            key={`m-${partKey++}`}
+            style={{
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '0.9em',
+              background: 'rgba(148, 163, 184, 0.16)',
+              padding: '1px 4px',
+              borderRadius: '4px'
+            }}
+          >
+            {highlightKeyword(full.slice(1, -1), keywords)}
+          </code>
+        );
+      } else if (match[2] !== undefined) {
+        out.push(
+          <strong key={`b-${partKey++}`} style={{ fontWeight: 700 }}>
+            {renderWhatsAppFormatted(match[2], keywords, depth + 1)}
+          </strong>
+        );
+      } else if (match[3] !== undefined) {
+        out.push(
+          <em key={`i-${partKey++}`}>
+            {renderWhatsAppFormatted(match[3], keywords, depth + 1)}
+          </em>
+        );
+      } else if (match[4] !== undefined) {
+        out.push(
+          <del key={`s-${partKey++}`}>
+            {renderWhatsAppFormatted(match[4], keywords, depth + 1)}
+          </del>
+        );
+      } else {
+        out.push(
+          <React.Fragment key={`r-${partKey++}`}>
+            {highlightKeyword(full, keywords)}
+          </React.Fragment>
+        );
+      }
+      lastIndex = match.index + full.length;
+    }
+
+    if (lastIndex === 0) {
+      return highlightKeyword(text, keywords);
+    }
+    if (lastIndex < text.length) {
+      out.push(
+        <React.Fragment key={`e-${partKey++}`}>
+          {highlightKeyword(text.slice(lastIndex), keywords)}
+        </React.Fragment>
+      );
+    }
+    return out;
+  };
+
   // Split message text into mention / non-mention segments. Mention names come from
   // the server (resolved from @<lid> storage form), longest-name-first so multi-word
   // names match before their prefixes.
@@ -2333,23 +3532,37 @@ export default function Home() {
     mentions: string[] = [],
     isDark = false,
     mentionTargets: Record<string, string> = {},
-    onMentionClick?: (targetJid: string | undefined, mentionName: string) => void
+    onMentionClick?: (targetJid: string | undefined, mentionName: string) => void,
+    shouldHighlightMention?: (mentionName: string, targetJid: string | undefined) => boolean
   ) => {
     if (!text || !text.trim()) return null;
     const mentionList = Array.from(new Set([...mentions, ...Object.keys(mentionTargets)]));
     const segs = splitByMentions(text, mentionList);
     if (segs.length === 1 && !segs[0].isMention) {
-      return highlightKeyword(text, activeKeywords.join(','));
+      return renderWhatsAppFormatted(text, activeKeywords.join(','));
     }
     return segs.map((seg, idx) => {
       if (!seg.isMention) {
-        return <React.Fragment key={idx}>{highlightKeyword(seg.str, activeKeywords.join(','))}</React.Fragment>;
+        return <React.Fragment key={idx}>{renderWhatsAppFormatted(seg.str, activeKeywords.join(','))}</React.Fragment>;
       }
       const mentionName = seg.str.slice(1);
       const targetJid = mentionTargets[mentionName];
+      const isHighlighted = Boolean(shouldHighlightMention?.(mentionName, targetJid));
       const clickable = Boolean(onMentionClick);
+      const mentionStyle: React.CSSProperties = isHighlighted
+        ? {
+            background: '#FEF08A',
+            color: '#854D0E',
+            padding: '1px 4px',
+            borderRadius: '4px',
+            fontWeight: 600
+          }
+        : {
+            color: isDark ? '#53BDEB' : '#0B57D0',
+            fontWeight: 500
+          };
       if (!clickable) {
-        return <span key={idx} style={{ color: isDark ? '#53BDEB' : '#0B57D0', fontWeight: 500 }}>{seg.str}</span>;
+        return <span key={idx} style={mentionStyle}>{seg.str}</span>;
       }
       return (
         <button
@@ -2361,13 +3574,14 @@ export default function Home() {
             onMentionClick?.(targetJid, mentionName);
           }}
           style={{
-            background: 'none',
+            background: isHighlighted ? '#FEF08A' : 'none',
             border: 'none',
-            padding: 0,
+            padding: isHighlighted ? '1px 4px' : 0,
             margin: 0,
+            borderRadius: isHighlighted ? '4px' : 0,
             font: 'inherit',
-            color: isDark ? '#53BDEB' : '#0B57D0',
-            fontWeight: 500,
+            color: isHighlighted ? '#854D0E' : (isDark ? '#53BDEB' : '#0B57D0'),
+            fontWeight: isHighlighted ? 600 : 500,
             cursor: 'pointer',
             display: 'inline',
             textAlign: 'left',
@@ -2435,6 +3649,8 @@ export default function Home() {
 
 
   const isConnected = connectionStatus.state === 'connected';
+  const isPairingConnecting = Boolean(connectionStatus.pairingInProgress || (connectionStatus.authenticated && !isConnected));
+  const isSyncInProgress = isSyncing || isApplyingScope || syncStatus.state === 'syncing';
 
   // Resolve connected account display profile (Name & Phone with fallbacks)
   const getConnectedProfile = () => {
@@ -2453,8 +3669,10 @@ export default function Home() {
 
     const displayName = isInvalidName ? (formattedPhone || 'WhatsApp Account') : rawName;
     const showPhoneSubline = !isInvalidName && Boolean(formattedPhone);
+    const ownerDigits = String(rawPhone || '').replace(/\D/g, '');
+    const ownerJid = ownerDigits ? `${ownerDigits}@s.whatsapp.net` : '';
 
-    return { displayName, formattedPhone, showPhoneSubline };
+    return { displayName, formattedPhone, showPhoneSubline, ownerJid };
   };
 
   return (
@@ -2475,7 +3693,7 @@ export default function Home() {
             />
           </svg>
           <div>
-            <div style={{ fontWeight: 700, color: '#fff', fontSize: '16px' }}>WAutomate</div>
+            <div style={{ fontWeight: 700, color: '#fff', fontSize: '16px' }}>Wapflow</div>
           </div>
         </div>
 
@@ -2579,7 +3797,7 @@ export default function Home() {
                     width: '38px',
                     height: '38px',
                     borderRadius: '50%',
-                    background: 'linear-gradient(135deg, #25D366 0%, #128C7E 100%)',
+                    background: '#1E293B',
                     color: '#FFFFFF',
                     display: 'flex',
                     alignItems: 'center',
@@ -2587,8 +3805,8 @@ export default function Home() {
                     fontWeight: 700,
                     fontSize: '16px',
                     flexShrink: 0,
-                    boxShadow: '0 2px 8px rgba(37, 211, 102, 0.25)',
-                    border: '1.5px solid rgba(255, 255, 255, 0.2)'
+                    position: 'relative',
+                    overflow: 'hidden'
                   }}
                 >
                   {isLetterInitial ? (
@@ -2598,6 +3816,14 @@ export default function Home() {
                       <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                       <circle cx="12" cy="7" r="4" />
                     </svg>
+                  )}
+                  {profile.ownerJid && (
+                    <img
+                      src={`${API_BASE}/api/avatar/${encodeURIComponent(profile.ownerJid)}`}
+                      alt={profile.displayName}
+                      onError={e => { e.currentTarget.style.display = 'none'; }}
+                      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
                   )}
                 </div>
 
@@ -2681,9 +3907,19 @@ export default function Home() {
                 <h1 className="h1">Dashboard</h1>
                 <div className="mut">Real-time overview of your connected WhatsApp session</div>
               </div>
-              <span className={`pill ${isConnected ? 'pill-connected' : connectionStatus.state === 'qr_ready' ? 'pill-connecting' : 'pill-disconnected'}`}>
-                ● {isConnected ? 'Connected' : connectionStatus.state === 'qr_ready' ? 'Scan QR Code' : 'Connecting'}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => openGroupComposeModal()}
+                  title="Compose and send a manual reply to any chat or group"
+                >
+                  Compose Manual Reply
+                </button>
+                <span className={`pill ${isConnected ? 'pill-connected' : connectionStatus.state === 'qr_ready' ? 'pill-connecting' : 'pill-disconnected'}`}>
+                  ● {isConnected ? 'Connected' : connectionStatus.state === 'qr_ready' ? 'Scan QR Code' : 'Connecting'}
+                </span>
+              </div>
             </div>
 
             <div className="row">
@@ -2784,7 +4020,7 @@ export default function Home() {
                 <button
                   className="btn"
                   onClick={handleSync}
-                  disabled={isSyncing || syncStatus.state === 'syncing'}
+                  disabled={isSyncInProgress}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11px', height: '26px', padding: '0 11px' }}
                 >
                   <svg
@@ -2796,11 +4032,11 @@ export default function Home() {
                     strokeWidth="2.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    style={{ animation: (isSyncing || syncStatus.state === 'syncing') ? 'spin 0.75s linear infinite' : 'none' }}
+                    style={{ animation: isSyncInProgress ? 'spin 0.75s linear infinite' : 'none' }}
                   >
                     <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
                   </svg>
-                  {isSyncing || syncStatus.state === 'syncing' ? 'Syncing...' : 'Sync Now'}
+                  {isSyncInProgress ? 'Syncing...' : 'Sync Now'}
                 </button>
               </div>
             </div>
@@ -3052,16 +4288,25 @@ export default function Home() {
                                 }}
                               >
                                 {chat.last_message ? (
-                                  chat.last_message.startsWith('📎') ? (
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                                      </svg>
-                                      {chat.last_message.replace('📎', '').trim()}
-                                    </span>
-                                  ) : (
-                                    chat.last_message
-                                  )
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', maxWidth: '100%' }}>
+                                    {Boolean(chat.last_message_from_me) && (
+                                      <MessageStatusTicks status={chat.last_message_status} isDark={isDarkChat} />
+                                    )}
+                                    {chat.last_message.startsWith('📎') ? (
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                          <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                                        </svg>
+                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                          {chat.last_message.replace('📎', '').trim()}
+                                        </span>
+                                      </span>
+                                    ) : (
+                                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {renderWhatsAppFormatted(chat.last_message)}
+                                      </span>
+                                    )}
+                                  </span>
                                 ) : (
                                   'No messages'
                                 )}
@@ -3214,13 +4459,32 @@ export default function Home() {
                         minWidth: 0,
                         overflowY: 'auto',
                         overflowX: 'hidden',
-                        overflowAnchor: 'none',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '8px',
-                        padding: '10px 18px 72px 14px'
+                        overflowAnchor: 'none'
                       }}
                     >
+                      <div
+                        style={{
+                          position: 'relative',
+                          minHeight: '100%',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '8px',
+                          padding: activeMessageMenuId ? '10px 18px 220px 14px' : '10px 18px 72px 14px'
+                        }}
+                      >
+                      {activeMessageMenuId && (
+                        <div
+                          onClick={() => setActiveMessageMenuId(null)}
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            background: isDarkChat ? 'rgba(0, 0, 0, 0.44)' : 'rgba(0, 0, 0, 0.22)',
+                            backdropFilter: 'blur(6px)',
+                            WebkitBackdropFilter: 'blur(6px)',
+                            zIndex: 40
+                          }}
+                        />
+                      )}
                       {/* Chat loading spinner */}
                       {isChatLoading ? (
                         <div style={{
@@ -3425,6 +4689,15 @@ export default function Home() {
                               const messageMatchingRules = matchedRulesList
                                 .filter(item => item.matchingMessageIds.has(m.id))
                                 .map(item => item.rule);
+                              const rulesForMentionHighlight = activeFilteredRuleItem
+                                ? (activeFilteredRuleItem.matchingMessageIds.has(m.id) ? [activeFilteredRuleItem.rule] : [])
+                                : messageMatchingRules;
+                              const bubbleKeywords = Array.from(new Set([
+                                ...allActiveKeywords,
+                                ...getRuleMentionHighlightTerms(rulesForMentionHighlight, ownerInfo, selectedChat.jid)
+                              ]));
+                              const checkMentionHighlighted = (mentionName: string, targetJid: string | undefined) =>
+                                isSingleMentionMatched(mentionName, targetJid, rulesForMentionHighlight, ownerInfo, selectedChat.jid);
                               const isRuleApplied = messageMatchingRules.length > 0;
                               const meta = getFileMeta(m);
                               const hasInlineText = !meta.isMedia || Boolean(meta.captionText);
@@ -3454,36 +4727,39 @@ export default function Home() {
                                       Auto
                                     </span>
                                   )}
+                                  {Boolean(m.is_edited) && (
+                                    <span
+                                      title={m.previous_text ? `Previously: ${m.previous_text}` : (m.edited_at ? `Edited at ${formatMessageTime(m.edited_at)}` : 'Edited')}
+                                      style={{ fontSize: '10px', opacity: 0.85, fontStyle: 'italic' }}
+                                    >
+                                      Edited
+                                    </span>
+                                  )}
                                   <span>{formatMessageTime(m.timestamp)}</span>
                                   {Boolean(m.from_me) && (
-                                    <span title="Sent / Delivered" style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-                                      <svg width="16" height="11" viewBox="0 0 18 12" fill="none">
-                                        <path
-                                          d="M1.5 6.4L4.7 9.6L11.2 2.4"
-                                          stroke={tickColor}
-                                          strokeWidth="1.65"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                        <path
-                                          d="M6.4 6.4L9.6 9.6L16.2 2.4"
-                                          stroke={tickColor}
-                                          strokeWidth="1.65"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                      </svg>
-                                    </span>
+                                    <MessageStatusTicks status={m.status} isDark={isDarkChat} />
                                   )}
                                 </span>
                               );
+
+                              const isMenuOpen = activeMessageMenuId === m.id;
+                              const copyableText = meta.isMedia ? meta.captionText : m.text;
 
                               return (
                                 <div
                                   key={m.id || `${group.dateKey}-${i}`}
                                   data-timestamp={m.timestamp}
+                                  data-msg-menu-root={isMenuOpen ? 'true' : undefined}
                                   ref={el => { if (isRuleApplied || targetHighlightMsgId === m.id) matchedMsgRefsMap.current.set(m.id, el); }}
+                                  onClick={e => {
+                                    const target = e.target as HTMLElement | null;
+                                    if (target?.closest('a, button, [data-msg-menu-popover="true"]')) return;
+                                    if (window.getSelection()?.toString()) return;
+                                    setActiveMessageMenuId(prev => (prev === m.id ? null : m.id));
+                                  }}
                                   style={{
+                                    position: 'relative',
+                                    zIndex: isMenuOpen ? 55 : undefined,
                                     alignSelf: m.from_me ? 'flex-end' : 'flex-start',
                                     background: isDarkChat
                                       ? (m.from_me ? '#005C4B' : '#202C33')
@@ -3495,9 +4771,15 @@ export default function Home() {
                                     wordBreak: 'break-word',
                                     overflowWrap: 'anywhere',
                                     whiteSpace: 'pre-wrap',
-                                    boxShadow: isRuleApplied
-                                      ? '0 1px 4px rgba(3, 105, 161, 0.25)'
-                                      : (isDarkChat ? '0 1px 2px rgba(0,0,0,0.28)' : '0 1px 2px rgba(0,0,0,0.06)'),
+                                    cursor: 'pointer',
+                                    transition: 'box-shadow 0.15s ease',
+                                    boxShadow: isMenuOpen
+                                      ? (isDarkChat
+                                          ? '0 10px 28px rgba(0, 0, 0, 0.45)'
+                                          : '0 8px 26px rgba(0, 0, 0, 0.16)')
+                                      : isRuleApplied
+                                        ? '0 1px 4px rgba(3, 105, 161, 0.25)'
+                                        : (isDarkChat ? '0 1px 2px rgba(0,0,0,0.28)' : '0 1px 2px rgba(0,0,0,0.06)'),
                                     border: isRuleApplied ? '1.5px solid #38BDF8' : '1px solid transparent',
                                     fontSize: '13px',
                                     color: isDarkChat ? '#E9EDEF' : '#111b21',
@@ -3518,21 +4800,181 @@ export default function Home() {
                                   {meta.isMedia ? (
                                     <div>
                                       {meta.type === 'image' || meta.type === 'sticker' ? (
-                                        <ImageMediaPreview message={m} meta={meta} apiBase={API_BASE} isDark={isDarkChat} />
+                                        <ImageMediaPreview
+                                          message={m}
+                                          meta={meta}
+                                          apiBase={API_BASE}
+                                          isDark={isDarkChat}
+                                          onPreview={info => setPreviewImage({
+                                            ...info,
+                                            sender: m.from_me ? 'Me' : (m.sender || selectedChat.name || undefined),
+                                            timestamp: m.timestamp
+                                          })}
+                                        />
                                       ) : (
                                         <DocumentMediaCard message={m} meta={meta} apiBase={API_BASE} isDark={isDarkChat} />
                                       )}
                                       {meta.captionText ? (
                                         <div className="wa-msg-bubble" style={{ marginTop: '4px' }}>
-                                          {renderMessageContent(meta.captionText, allActiveKeywords, ownerInfo, m.mentions || [], isDarkChat, m.mention_targets || {}, handleOpenDirectFromMention)}
+                                          {renderMessageContent(meta.captionText, bubbleKeywords, ownerInfo, m.mentions || [], isDarkChat, m.mention_targets || {}, handleOpenDirectFromMention, checkMentionHighlighted)}
                                           {metaBadge}
                                         </div>
                                       ) : metaBadge}
                                     </div>
                                   ) : (
                                     <div className="wa-msg-bubble">
-                                      {renderMessageContent(m.text, allActiveKeywords, ownerInfo, m.mentions || [], isDarkChat, m.mention_targets || {}, handleOpenDirectFromMention)}
+                                      {renderMessageContent(m.text, bubbleKeywords, ownerInfo, m.mentions || [], isDarkChat, m.mention_targets || {}, handleOpenDirectFromMention, checkMentionHighlighted)}
                                       {metaBadge}
+                                    </div>
+                                  )}
+
+                                  {isMenuOpen && (
+                                    <div
+                                      data-msg-menu-popover="true"
+                                      onClick={e => e.stopPropagation()}
+                                      style={{
+                                        position: 'absolute',
+                                        top: 'calc(100% + 8px)',
+                                        ...(m.from_me ? { right: 0 } : { left: 0 }),
+                                        minWidth: '210px',
+                                        background: isDarkChat ? 'rgba(38, 48, 54, 0.94)' : 'rgba(249, 249, 251, 0.94)',
+                                        backdropFilter: 'blur(20px)',
+                                        WebkitBackdropFilter: 'blur(20px)',
+                                        border: `1px solid ${isDarkChat ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.06)'}`,
+                                        borderRadius: '14px',
+                                        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.18)',
+                                        padding: '4px',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '1px',
+                                        zIndex: 60,
+                                        whiteSpace: 'nowrap'
+                                      }}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActiveMessageMenuId(null);
+                                          setReplyingToMsg(m);
+                                          setInboxSendError('');
+                                          requestAnimationFrame(() => replyTextareaRef.current?.focus());
+                                        }}
+                                        style={{
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          gap: '9px',
+                                          width: '100%',
+                                          padding: '8px 10px',
+                                          border: 'none',
+                                          borderRadius: '8px',
+                                          background: 'transparent',
+                                          color: isDarkChat ? '#E9EDEF' : '#111B21',
+                                          fontSize: '12.5px',
+                                          fontWeight: 500,
+                                          cursor: 'pointer',
+                                          textAlign: 'left'
+                                        }}
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                          <polyline points="9 14 4 9 9 4" />
+                                          <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+                                        </svg>
+                                        Reply
+                                      </button>
+                                      {copyableText && (
+                                        <>
+                                        <div style={{ height: '1px', background: isDarkChat ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)', margin: '1px 6px' }} />
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            void navigator.clipboard?.writeText(copyableText);
+                                            setActiveMessageMenuId(null);
+                                          }}
+                                          style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '9px',
+                                            width: '100%',
+                                            padding: '8px 10px',
+                                            border: 'none',
+                                            borderRadius: '8px',
+                                            background: 'transparent',
+                                            color: isDarkChat ? '#E9EDEF' : '#111B21',
+                                            fontSize: '12.5px',
+                                            fontWeight: 500,
+                                            cursor: 'pointer',
+                                            textAlign: 'left'
+                                          }}
+                                        >
+                                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                          </svg>
+                                          Copy
+                                        </button>
+                                        </>
+                                      )}
+                                      <div style={{ height: '1px', background: isDarkChat ? '#2F3F47' : '#F1F5F9', margin: '2px 4px' }} />
+                                      <button
+                                        type="button"
+                                        disabled={!isConnected || deletingMessageId === m.id}
+                                        onClick={() => void handleDeleteMessage(m, 'me')}
+                                        style={{
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          gap: '9px',
+                                          width: '100%',
+                                          padding: '8px 10px',
+                                          border: 'none',
+                                          borderRadius: '8px',
+                                          background: 'transparent',
+                                          color: '#EF4444',
+                                          fontSize: '12.5px',
+                                          fontWeight: 500,
+                                          cursor: (!isConnected || deletingMessageId === m.id) ? 'not-allowed' : 'pointer',
+                                          opacity: (!isConnected || deletingMessageId === m.id) ? 0.55 : 1,
+                                          textAlign: 'left'
+                                        }}
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                          <polyline points="3 6 5 6 21 6" />
+                                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                          <path d="M10 11v6" />
+                                          <path d="M14 11v6" />
+                                        </svg>
+                                        {deletingMessageId === m.id ? 'Deleting...' : 'Delete for me'}
+                                      </button>
+                                      {Boolean(m.from_me) && (
+                                        <button
+                                          type="button"
+                                          disabled={!isConnected || deletingMessageId === m.id}
+                                          onClick={() => void handleDeleteMessage(m, 'everyone')}
+                                          style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '9px',
+                                            width: '100%',
+                                            padding: '8px 10px',
+                                            border: 'none',
+                                            borderRadius: '8px',
+                                            background: 'transparent',
+                                            color: '#DC2626',
+                                            fontSize: '12.5px',
+                                            fontWeight: 600,
+                                            cursor: (!isConnected || deletingMessageId === m.id) ? 'not-allowed' : 'pointer',
+                                            opacity: (!isConnected || deletingMessageId === m.id) ? 0.55 : 1,
+                                            textAlign: 'left'
+                                          }}
+                                        >
+                                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="3 6 5 6 21 6" />
+                                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                            <path d="M10 11v6" />
+                                            <path d="M14 11v6" />
+                                          </svg>
+                                          Delete for everyone
+                                        </button>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -3544,12 +4986,13 @@ export default function Home() {
                       <div ref={messagesEndRef} />
                       </>
                       )}
+                      </div>
                     </div>
 
                     </div>
 
                     {/* Floating Scroll to Latest Messages Arrow Button */}
-                    {showScrollBottomBtn && (
+                    {showScrollBottomBtn && !activeMessageMenuId && (
                       <button
                         type="button"
                         onClick={scrollToBottom}
@@ -3557,7 +5000,7 @@ export default function Home() {
                         title="Scroll to latest messages"
                         style={{
                           position: 'absolute',
-                          bottom: '76px',
+                          bottom: replyingToMsg ? '138px' : '76px',
                           right: '24px',
                           width: '40px',
                           height: '40px',
@@ -3598,29 +5041,134 @@ export default function Home() {
                         bottom: 0,
                         zIndex: 25,
                         display: 'flex',
-                        gap: '8px',
-                        padding: '14px 14px 14px 14px',
+                        flexDirection: 'column',
+                        gap: '6px',
+                        padding: '12px 14px 14px 14px',
                         background: isDarkChat
-                          ? 'linear-gradient(to top, rgba(11, 20, 26, 0.78) 55%, rgba(11, 20, 26, 0) 100%)'
-                          : 'linear-gradient(to top, rgba(239, 234, 226, 0.78) 55%, rgba(239, 234, 226, 0) 100%)',
-                        backdropFilter: 'blur(8px)',
-                        WebkitBackdropFilter: 'blur(8px)'
+                          ? 'linear-gradient(to top, rgba(11, 20, 26, 0.42) 60%, rgba(11, 20, 26, 0) 100%)'
+                          : 'linear-gradient(to top, rgba(239, 234, 226, 0.44) 60%, rgba(239, 234, 226, 0) 100%)',
+                        backdropFilter: 'blur(6px)',
+                        WebkitBackdropFilter: 'blur(6px)'
                       }}
                     >
-                      <input
-                        className="in"
-                        style={{
+                      {inboxSendError && (
+                        <div style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          background: '#FEF2F2',
+                          border: '1px solid #FECACA',
+                          color: '#B91C1C',
+                          fontSize: '11.5px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px'
+                        }}>
+                          <span>{inboxSendError}</span>
+                          <button type="button" onClick={() => setInboxSendError('')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#B91C1C', fontWeight: 700 }}>✕</button>
+                        </div>
+                      )}
+                      {replyingToMsg && (
+                        <div style={{
+                          padding: '7px 10px',
+                          borderRadius: '10px',
+                          background: isDarkChat ? 'rgba(32, 44, 51, 0.85)' : 'rgba(255, 255, 255, 0.85)',
+                          border: `1px solid ${isDarkChat ? '#2A3942' : '#D3DFD9'}`,
+                          borderLeft: '3px solid #25D366',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px'
+                        }}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: '11px', fontWeight: 700, color: isDarkChat ? '#53BDEB' : '#008069' }}>
+                              Replying to {replyingToMsg.from_me ? 'Me' : (replyingToMsg.sender || selectedChat.name || 'Sender')}
+                            </div>
+                            <div style={{
+                              fontSize: '11.5px',
+                              color: isDarkChat ? '#D1D7DB' : '#475569',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}>
+                              {replyingToMsg.text || replyingToMsg.media_filename || '(Media message)'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyingToMsg(null)}
+                            title="Cancel reply"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: isDarkChat ? '#8696A0' : '#64748B', fontWeight: 700, fontSize: '13px' }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
+                        <div style={{
                           flex: 1,
-                          background: isDarkChat ? 'rgba(32, 44, 51, 0.92)' : 'rgba(255, 255, 255, 0.94)',
-                          color: isDarkChat ? '#E9EDEF' : '#0B1F1A',
-                          borderColor: isDarkChat ? '#2A3942' : '#D3DFD9'
-                        }}
-                        placeholder={isChatGroup ? `Message in ${selectedChat.name || 'group'}...` : `Message ${selectedChat.name || ''}...`}
-                        value={replyText}
-                        onChange={e => setReplyText(e.target.value)}
-                        onKeyDown={e => e.key === 'Enter' && handleSendMessage()}
-                      />
-                      <button className="btn" onClick={handleSendMessage}>Send</button>
+                          display: 'flex',
+                          alignItems: 'flex-end',
+                          gap: '6px',
+                          background: isDarkChat ? 'rgba(32, 44, 51, 0.62)' : 'rgba(255, 255, 255, 0.68)',
+                          border: `1px solid ${isDarkChat ? 'rgba(255, 255, 255, 0.12)' : 'rgba(211, 223, 217, 0.72)'}`,
+                          borderRadius: '12px',
+                          padding: '6px 10px'
+                        }}>
+                          <textarea
+                            ref={replyTextareaRef}
+                            rows={1}
+                            style={{
+                              flex: 1,
+                              border: 'none',
+                              outline: 'none',
+                              resize: 'none',
+                              background: 'transparent',
+                              color: isDarkChat ? '#E9EDEF' : '#0B1F1A',
+                              fontFamily: 'inherit',
+                              fontSize: '13px',
+                              lineHeight: '1.4',
+                              maxHeight: '110px',
+                              overflowY: 'auto',
+                              padding: '3px 0'
+                            }}
+                            value={replyText}
+                            onChange={e => {
+                              setReplyText(e.target.value);
+                              e.currentTarget.style.height = 'auto';
+                              e.currentTarget.style.height = `${Math.min(110, e.currentTarget.scrollHeight)}px`;
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                void handleSendMessage();
+                              }
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-label="Send message"
+                          title="Send"
+                          disabled={!isConnected || !replyText.trim() || isSendingReply}
+                          onClick={handleSendMessage}
+                          style={{
+                            width: '38px',
+                            height: '38px',
+                            padding: 0,
+                            borderRadius: '50%',
+                            flexShrink: 0,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center'
+                          }}
+                        >
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ transform: 'translateX(1px)' }}>
+                            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+                          </svg>
+                        </button>
+                      </div>
                     </div>
                     </div>
                   </>
@@ -3780,7 +5328,13 @@ export default function Home() {
 
                                   <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '6px' }}>
                                     <div style={{ flex: 1, minWidth: 0, fontSize: '11px', color: isDarkChat ? '#AEBAC1' : '#475569', lineHeight: '1.4', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
-                                      {highlightKeyword(m.text || '', selectedRuleForDrilldown.keyword || '')}
+                                      {highlightKeyword(
+                                        m.text || '',
+                                        [
+                                          ...(selectedRuleForDrilldown.keyword ? [selectedRuleForDrilldown.keyword] : []),
+                                          ...getRuleMentionHighlightTerms([selectedRuleForDrilldown], ownerInfo, m.chat_jid)
+                                        ].filter(Boolean).join(',')
+                                      )}
                                     </div>
                                     <span
                                       style={{
@@ -3939,7 +5493,7 @@ export default function Home() {
                                     borderRadius: '4px',
                                     fontWeight: 600
                                   }}>
-                                    {rule.mention === 'all' ? '@All' : rule.mention === 'owner' ? `@${ownerInfo.name}` : '@Anyone'}
+                                    {formatRuleMentionLabel(rule, true)}
                                   </span>
                                 )}
                                 {thisChatCount > 0 && (
@@ -4070,11 +5624,22 @@ export default function Home() {
             <div className="header-row">
               <div>
                 <h1 className="h1">Alerts &amp; Watched People</h1>
-                <div className="mut">Alerts for watched contacts and group threads left unanswered for more than 2 hours</div>
+                <div className="mut">
+                  {alertConfig.unansweredEnabled
+                    ? `Tracks new messages from watched people and flags messages not replied to after ${alertConfig.thresholdHours}h`
+                    : 'Tracks new messages from watched people from the moment they are added'}
+                </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span className="pill pill-disconnected">{alertCounts.pending} Pending</span>
                 <span className="pill pill-connected">{alertCounts.replied} Replied</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => openGroupComposeModal()}
+                >
+                  Compose Manual Reply
+                </button>
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -4092,7 +5657,7 @@ export default function Home() {
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '15px' }}>Watched People</div>
                   <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
-                    Alerts fire whenever these people send a message in any group chat.
+                    Starts tracking new messages from the moment you add a person.
                   </div>
                 </div>
 
@@ -4127,6 +5692,7 @@ export default function Home() {
                               <Avatar
                                 jid={c.jid}
                                 initials={c.name.slice(0, 1).toUpperCase()}
+                                version={c.avatar_ver}
                                 forceLoad
                                 size={34}
                               />
@@ -4249,133 +5815,412 @@ export default function Home() {
               </div>
 
               {/* Right Column: Group Alerts & Reply Status */}
-              <div className="card" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px', overflow: 'hidden' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
-                  <div style={{ fontWeight: 700, fontSize: '15px' }}>Group Message Alerts</div>
+              <div className="card" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px', overflow: 'hidden', position: 'relative' }}>
+                {showAlertConfig && (
+                  <div style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: 5,
+                    background: isDarkChat ? '#111B21' : '#FFFFFF',
+                    padding: '16px',
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '15px', color: isDarkChat ? '#E9EDEF' : '#0F172A' }}>Alert Trigger Settings</div>
+                        <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>Configure when message alerts are created across synced chats.</div>
+                      </div>
+                      <button type="button" className="btn btn-secondary" onClick={() => setShowAlertConfig(false)}>← Back</button>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px', marginTop: '16px' }}>
+                      <div className="blk" style={{ padding: '14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: '13px', color: isDarkChat ? '#E9EDEF' : '#0F172A' }}>Watched person posts / sends</div>
+                            <div className="mut" style={{ fontSize: '11px', marginTop: '3px' }}>Alert immediately when a watched person sends a message.</div>
+                          </div>
+                          <button
+                            type="button"
+                            className={`pill ${alertConfig.watchedEnabled ? 'pill-connected' : 'pill-connecting'}`}
+                            style={{ border: 'none', cursor: 'pointer', minWidth: '52px', justifyContent: 'center' }}
+                            onClick={() => setAlertConfig(prev => ({ ...prev, watchedEnabled: !prev.watchedEnabled }))}
+                          >
+                            {alertConfig.watchedEnabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="blk" style={{ padding: '14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: '13px', color: isDarkChat ? '#E9EDEF' : '#0F172A' }}>Not replied to watched person</div>
+                            <div className="mut" style={{ fontSize: '11px', marginTop: '3px' }}>Flag messages left without a reply after the threshold.</div>
+                          </div>
+                          <button
+                            type="button"
+                            className={`pill ${alertConfig.unansweredEnabled ? 'pill-connected' : 'pill-connecting'}`}
+                            style={{ border: 'none', cursor: 'pointer', minWidth: '52px', justifyContent: 'center' }}
+                            onClick={() => setAlertConfig(prev => ({ ...prev, unansweredEnabled: !prev.unansweredEnabled }))}
+                          >
+                            {alertConfig.unansweredEnabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                        <div style={{ marginTop: '12px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                          <div>
+                            <div className="k">NOT REPLIED AFTER</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
+                              <input
+                                type="number"
+                                className="in"
+                                min={1}
+                                max={168}
+                                style={{ width: '84px', height: '34px' }}
+                                value={alertConfig.thresholdHours}
+                                onChange={e => setAlertConfig(prev => ({ ...prev, thresholdHours: Math.min(168, Math.max(1, Number(e.target.value) || 1)) }))}
+                              />
+                              <span className="mut" style={{ fontSize: '12px' }}>hours</span>
+                            </div>
+                          </div>
+                          <div>
+                            <div className="k">TRACKED CHATS</div>
+                            <div style={{ display: 'flex', gap: '4px', marginTop: '4px' }}>
+                              <button
+                                type="button"
+                                className={`pill ${alertConfig.unansweredScope === 'watched' ? 'pill-connected' : 'pill-connecting'}`}
+                                style={{ border: 'none', cursor: 'pointer', fontSize: '11px', padding: '4px 9px' }}
+                                onClick={() => setAlertConfig(prev => ({ ...prev, unansweredScope: 'watched' }))}
+                              >
+                                Watched only
+                              </button>
+                              <button
+                                type="button"
+                                className={`pill ${alertConfig.unansweredScope === 'all' ? 'pill-connected' : 'pill-connecting'}`}
+                                style={{ border: 'none', cursor: 'pointer', fontSize: '11px', padding: '4px 9px' }}
+                                onClick={() => setAlertConfig(prev => ({ ...prev, unansweredScope: 'all' }))}
+                              >
+                                All chats
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="blk" style={{ padding: '14px' }}>
+                        <div className="k">SCAN HISTORY</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                          <input
+                            type="number"
+                            className="in"
+                            min={1}
+                            max={90}
+                            style={{ width: '84px', height: '34px' }}
+                            value={alertConfig.scanDays}
+                            onChange={e => setAlertConfig(prev => ({ ...prev, scanDays: Math.min(90, Math.max(1, Number(e.target.value) || 1)) }))}
+                          />
+                          <span className="mut" style={{ fontSize: '12px' }}>days</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ marginTop: 'auto', display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '16px' }}>
+                      <button type="button" className="btn btn-secondary" onClick={() => setShowAlertConfig(false)}>Cancel</button>
+                      <button type="button" className="btn" disabled={isSavingAlertConfig} onClick={handleSaveAlertConfig}>
+                        {isSavingAlertConfig ? 'Saving...' : 'Save Settings'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '10px', borderBottom: '1px solid #EDF2EF' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                    <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>
+                      {chatScope === 'groups' ? 'Group Message Alerts' : chatScope === 'direct' ? 'Direct Message Alerts' : 'Message Alerts'}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ height: '28px', padding: '0 12px', fontSize: '11px', flexShrink: 0 }}
+                      onClick={() => setShowAlertConfig(true)}
+                    >
+                      Edit
+                    </button>
+                  </div>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    {(
-                      [
+                    {(() => {
+                      const thresholdMs = (alertConfig.thresholdHours || 2) * 3600000;
+                      const notRepliedCount = alertCounts.unansweredPending ?? alerts.filter(a => a.status === 'pending' && (a.alert_type === 'unanswered_2h' || Date.now() - (a.message_timestamp || 0) >= thresholdMs)).length;
+                      const pills = [
                         { id: 'all' as const, label: `All (${alertCounts.total})` },
                         { id: 'pending' as const, label: `Pending (${alertCounts.pending})` },
-                        { id: 'unanswered_2h' as const, label: `Unanswered > 2h (${alertCounts.unansweredPending ?? alerts.filter(a => a.alert_type === 'unanswered_2h' && a.status === 'pending').length})` },
+                        ...(alertConfig.unansweredEnabled
+                          ? [{ id: 'unanswered_2h' as const, label: `Not Replied > ${alertConfig.thresholdHours}h (${notRepliedCount})` }]
+                          : []),
                         { id: 'watched_person' as const, label: `Watched (${alertCounts.watchedPending ?? alerts.filter(a => a.alert_type !== 'unanswered_2h' && a.status === 'pending').length})` },
                         { id: 'replied' as const, label: `Replied (${alertCounts.replied})` }
-                      ] as const
-                    ).map(pill => (
-                      <button
-                        key={pill.id}
-                        type="button"
-                        className={`pill ${alertFilter === pill.id ? 'pill-connected' : 'pill-connecting'}`}
-                        style={{ border: 'none', cursor: 'pointer' }}
-                        onClick={() => setAlertFilter(pill.id)}
-                      >
-                        {pill.label}
-                      </button>
-                    ))}
+                      ];
+                      return pills.map(pill => (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          className={`pill ${alertFilter === pill.id ? 'pill-connected' : 'pill-connecting'}`}
+                          style={{ border: 'none', cursor: 'pointer', fontSize: '11px', padding: '4px 10px' }}
+                          onClick={() => setAlertFilter(pill.id)}
+                        >
+                          {pill.label}
+                        </button>
+                      ));
+                    })()}
                   </div>
                 </div>
 
                 <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingRight: '4px' }}>
                   {(() => {
+                    const thresholdMs = (alertConfig.thresholdHours || 2) * 3600000;
+                    const ownerProfile = getConnectedProfile();
                     const visibleAlerts = alerts.filter(a => {
                       if (alertFilter === 'all') return true;
                       if (alertFilter === 'pending') return a.status === 'pending';
                       if (alertFilter === 'replied') return a.status === 'replied';
-                      if (alertFilter === 'unanswered_2h') return a.alert_type === 'unanswered_2h';
+                      if (alertFilter === 'unanswered_2h') {
+                        return a.status === 'pending' && (a.alert_type === 'unanswered_2h' || (Date.now() - (a.message_timestamp || 0) >= thresholdMs));
+                      }
                       if (alertFilter === 'watched_person') return a.alert_type !== 'unanswered_2h';
                       return true;
                     });
                     if (visibleAlerts.length === 0) {
                       return (
                         <div className="mut" style={{ textAlign: 'center', marginTop: '60px', fontSize: '13px' }}>
-                          No alerts match this filter yet. Click &quot;Scan Recent History&quot; to check recent groups or add a watched person on the left.
+                          No alerts match this filter yet. New messages from watched people will appear here as they arrive.
                         </div>
                       );
                     }
                     return visibleAlerts.map(a => {
                       const isReplied = a.status === 'replied';
                       const isUnanswered2h = a.alert_type === 'unanswered_2h';
+                      const isGroupAlert = Boolean(a.chat_jid?.endsWith('@g.us'));
+                      const rawMsgText = a.message_text || '(Media / Attachment)';
+                      const isLongText = rawMsgText.length > 160 || rawMsgText.includes('\n');
+                      const isExpanded = Boolean(expandedAlertIds[a.id]);
                       const waitMs = Math.max(0, Date.now() - (a.message_timestamp || Date.now()));
+                      const isOverduePending = !isReplied && alertConfig.unansweredEnabled && waitMs >= thresholdMs;
                       const waitHours = Math.floor(waitMs / 3600000);
                       const waitMins = Math.floor((waitMs % 3600000) / 60000);
                       const waitLabel = waitHours >= 24
-                        ? `${Math.floor(waitHours / 24)}d ${waitHours % 24}h waiting`
-                        : `${waitHours}h ${waitMins}m waiting`;
-                      const replyMethodLabel = a.reply_type === 'quoted'
-                        ? 'Tagged / Quoted reply'
-                        : a.reply_type === 'mention'
-                          ? '@Mention reply'
-                          : a.reply_type === 'manual'
-                            ? 'Admin reply'
-                            : 'Reply in thread';
+                        ? `${Math.floor(waitHours / 24)}d ${waitHours % 24}h`
+                        : waitHours > 0
+                          ? `${waitHours}h ${waitMins}m`
+                          : waitMins > 0
+                            ? `${waitMins}m`
+                            : '';
+                      const isOwnerReplier = Boolean(
+                        a.is_owner_reply ||
+                        a.reply_type === 'manual' ||
+                        a.reply_sender === 'Me (Admin)' ||
+                        a.reply_sender === 'Me'
+                      );
+                      const replyDisplayName = isOwnerReplier ? ownerProfile.displayName : (a.reply_sender || 'Reply');
+                      const replyAvatarJid = isOwnerReplier
+                        ? (ownerProfile.ownerJid || a.owner_jid || undefined)
+                        : (a.reply_sender_jid || a.chat_jid);
+                      const senderDisplayName = a.sender_name || a.watched_person_name || 'Member';
 
                       return (
                         <div
                           key={a.id}
                           style={{
-                            border: isReplied ? '1px solid #D1FAE5' : (isUnanswered2h ? '1px solid #FDE68A' : '1px solid #FECACA'),
-                            background: isReplied ? '#F9FEFB' : (isUnanswered2h ? '#FFFDF5' : '#FFFBFB'),
+                            border: isReplied ? '1px solid #D1FAE5' : ((isUnanswered2h || isOverduePending) ? '1px solid #FDE68A' : '1px solid #FECACA'),
+                            background: isReplied ? '#F9FEFB' : ((isUnanswered2h || isOverduePending) ? '#FFFDF5' : '#FFFBFB'),
                             borderRadius: '14px',
                             padding: '13px 15px',
                             display: 'flex',
                             flexDirection: 'column',
-                            gap: '8px'
+                            gap: '9px',
+                            minWidth: 0
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
-                              <span style={{ fontWeight: 700, fontSize: '13px', color: '#0B1F1A' }}>
-                                {a.chat_name || a.chat_jid}
-                              </span>
-                              {isUnanswered2h ? (
-                                <span style={{ fontSize: '11px', fontWeight: 600, background: '#FEF3C7', color: '#92400E', padding: '2px 8px', borderRadius: '9999px' }}>
-                                  Unanswered &gt; 2h {!isReplied ? `· ${waitLabel}` : ''}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0, flex: 1 }}>
+                              <Avatar
+                                jid={a.chat_jid}
+                                initials={getInitials(a.chat_name || senderDisplayName || 'W')}
+                                isGroup={isGroupAlert}
+                                forceLoad
+                                size={30}
+                              />
+                              <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 700, fontSize: '13px', color: '#0B1F1A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '240px' }}>
+                                  {a.chat_name || a.chat_jid}
                                 </span>
-                              ) : (
-                                <span style={{ fontSize: '11px', fontWeight: 600, background: '#E0F2FE', color: '#0369A1', padding: '2px 8px', borderRadius: '9999px' }}>
-                                  Watched: {a.watched_person_name || a.sender_name}
-                                </span>
-                              )}
+                              </div>
                             </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              <span className={`pill ${isReplied ? 'pill-connected' : 'pill-disconnected'}`}>
-                                {isReplied ? `Replied · ${replyMethodLabel}` : 'Pending Reply'}
-                              </span>
-                              <span className="mut" style={{ fontSize: '11px' }}>
-                                {formatChatListTime(a.message_timestamp)}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                              <span className={`pill ${isReplied ? 'pill-connected' : 'pill-disconnected'}`} style={{ fontSize: '11px', padding: '3px 9px', whiteSpace: 'nowrap' }}>
+                                {isReplied
+                                  ? 'Tagged Quoted reply'
+                                  : (waitLabel ? `Pending Reply · ${waitLabel}` : 'Pending Reply')}
                               </span>
                             </div>
                           </div>
 
-                          <div style={{ fontSize: '13px', color: '#1E293B', background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '8px 11px' }}>
-                            <span style={{ fontWeight: 600, color: '#0284C7' }}>{a.sender_name || a.watched_person_name || 'Member'}: </span>
-                            <span>{a.message_text || '(Media / Attachment)'}</span>
+                          <div
+                            style={{
+                              fontSize: '12.5px',
+                              lineHeight: 1.5,
+                              color: '#1E293B',
+                              background: '#FFFFFF',
+                              border: '1px solid #E2E8F0',
+                              borderRadius: '10px',
+                              padding: '9px 12px',
+                              minWidth: 0,
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              justifyContent: 'space-between',
+                              gap: '10px'
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '9px', minWidth: 0, flex: 1 }}>
+                              <Avatar
+                                jid={a.sender_jid || a.chat_jid}
+                                initials={getInitials(senderDisplayName)}
+                                forceLoad
+                                size={24}
+                              />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div
+                                  style={{
+                                    overflowWrap: 'anywhere',
+                                    wordBreak: 'break-word',
+                                    whiteSpace: 'pre-wrap',
+                                    ...(isLongText && !isExpanded
+                                      ? {
+                                          display: '-webkit-box',
+                                          WebkitLineClamp: 3,
+                                          WebkitBoxOrient: 'vertical' as const,
+                                          overflow: 'hidden'
+                                        }
+                                      : {})
+                                  }}
+                                >
+                                  <span style={{ fontWeight: 600, color: '#0284C7' }}>
+                                    {senderDisplayName}:{' '}
+                                  </span>
+                                  <span>{renderWhatsAppFormatted(rawMsgText)}</span>
+                                  {Boolean(a.is_edited) && (
+                                    <span
+                                      title={a.previous_message_text ? `Previously: ${a.previous_message_text}` : undefined}
+                                      style={{
+                                        marginLeft: '6px',
+                                        fontSize: '10.5px',
+                                        fontWeight: 500,
+                                        fontStyle: 'italic',
+                                        color: '#64748B',
+                                        whiteSpace: 'nowrap'
+                                      }}
+                                    >
+                                      (edited{a.edited_at ? ` · ${formatMessageTime(a.edited_at)}` : ''})
+                                    </span>
+                                  )}
+                                </div>
+                                {Boolean(a.is_edited) && a.previous_message_text && a.previous_message_text !== a.message_text && (
+                                  <div
+                                    style={{
+                                      marginTop: '3px',
+                                      fontSize: '11px',
+                                      color: '#64748B',
+                                      overflowWrap: 'anywhere',
+                                      wordBreak: 'break-word'
+                                    }}
+                                  >
+                                    Previously: <span style={{ textDecoration: 'line-through', opacity: 0.85 }}>{a.previous_message_text}</span>
+                                  </div>
+                                )}
+                                {isLongText && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedAlertIds(prev => ({ ...prev, [a.id]: !prev[a.id] }))}
+                                    style={{
+                                      marginTop: '4px',
+                                      background: 'none',
+                                      border: 'none',
+                                      padding: 0,
+                                      fontSize: '11px',
+                                      fontWeight: 600,
+                                      color: '#008069',
+                                      cursor: 'pointer'
+                                    }}
+                                  >
+                                    {isExpanded ? 'Show less' : 'Show more'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                              <span className="mut" style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
+                                {formatChatListTime(a.message_timestamp)}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ height: '26px', padding: '0 10px', fontSize: '11px', flexShrink: 0 }}
+                                onClick={() => {
+                                  setTab('inbox');
+                                  handleSelectChat(a.chat_jid, a.message_id);
+                                }}
+                              >
+                                Open Chat
+                              </button>
+                            </div>
                           </div>
 
                           {isReplied && (
-                            <div style={{ fontSize: '12px', color: '#065F46', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '10px', padding: '7px 11px' }}>
-                              <b>{a.reply_sender || 'Reply'}:</b> {a.reply_text || '(Media / Attachment)'}{' '}
-                              {a.replied_at ? <span style={{ color: '#047857', fontSize: '11px' }}>· {formatChatListTime(a.replied_at)}</span> : null}
+                            <div
+                              style={{
+                                fontSize: '12px',
+                                lineHeight: 1.45,
+                                color: '#065F46',
+                                background: '#ECFDF5',
+                                border: '1px solid #A7F3D0',
+                                borderRadius: '10px',
+                                padding: '7px 11px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '9px',
+                                minWidth: 0
+                              }}
+                            >
+                              <Avatar
+                                jid={replyAvatarJid}
+                                initials={getInitials(replyDisplayName)}
+                                forceLoad
+                                size={22}
+                              />
+                              <div style={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                                <b>{replyDisplayName}:</b> {a.reply_text ? renderWhatsAppFormatted(a.reply_text) : '(Media / Attachment)'}
+                              </div>
+                              {(a.replied_at || a.reply_is_edited) ? (
+                                <span style={{ color: '#047857', fontSize: '11px', whiteSpace: 'nowrap', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                  {Boolean(a.reply_is_edited) && (
+                                    <span
+                                      title={a.previous_reply_text ? `Previously: ${a.previous_reply_text}` : undefined}
+                                      style={{ fontStyle: 'italic', opacity: 0.85 }}
+                                    >
+                                      (edited)
+                                    </span>
+                                  )}
+                                  {a.replied_at ? formatChatListTime(a.replied_at) : null}
+                                </span>
+                              ) : null}
                             </div>
                           )}
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                             <button
                               type="button"
-                              className="btn btn-secondary"
-                              style={{ height: '30px', padding: '0 12px', fontSize: '11px' }}
-                              onClick={() => {
-                                setTab('inbox');
-                                handleSelectChat(a.chat_jid, a.message_id);
-                              }}
-                            >
-                              Open in Inbox
-                            </button>
-                            <button
-                              type="button"
                               className="btn"
-                              style={{ height: '30px', padding: '0 12px', fontSize: '11px' }}
+                              style={{ height: '28px', padding: '0 12px', fontSize: '11px' }}
                               onClick={() => {
                                 setAlertReplyTargetId(prev => prev === a.id ? null : a.id);
                                 setAlertReplyText('');
@@ -4463,15 +6308,11 @@ export default function Home() {
                         ) : null}
                         {rule.mention && rule.mention !== 'none' ? (
                           <div style={{ fontSize: '12px', color: '#0284C7', marginTop: '2px', fontWeight: 500 }}>
-                            Mentions: <b>{
-                              rule.mention === 'all' ? '@all / @everyone' :
-                              rule.mention === 'owner' ? `@${ownerInfo.name} (Account Owner)` :
-                              'Any person (@...)'
-                            }</b>
+                            Mentions: <b>{formatRuleMentionLabel(rule, false)}</b>
                           </div>
                         ) : null}
                         <div className="mut" style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px' }}>
-                          Scope: {rule.condition} · Action: {rule.action}
+                          Apply to: {formatRuleApplyToLabel(rule)} · Action: {rule.action}
                         </div>
                       </div>
 
@@ -4555,7 +6396,7 @@ export default function Home() {
                     padding: '2px 8px',
                     borderRadius: '4px'
                   }}>
-                    Owner: <b>{ownerInfo.name}</b>
+                    Owner: <b>{ownerInfo.name || 'Not Connected'}</b>
                   </span>
                 </div>
 
@@ -4588,31 +6429,53 @@ export default function Home() {
                   <span style={{ fontSize: '11px', color: '#64748B' }}>Match WhatsApp @mentions:</span>
                   <CustomSelect
                     value={ruleMention}
-                    onChange={setRuleMention}
+                    onChange={val => {
+                      setRuleMention(val);
+                      setRuleBuilderError('');
+                    }}
                     marginTop="4px"
                     height={34}
-                    options={[
-                      { value: 'none', label: 'No mention filter (Any message)' },
-                      { value: 'all', label: 'Mentions @all / @everyone' },
-                      { value: 'owner', label: `Mentions Owner (${ownerInfo.name})` },
-                      { value: 'anyone', label: 'Mentions any person (@...)' }
-                    ]}
+                    options={getMentionSelectOptions(ruleMentionTargets, false)}
+                    footerAction={{
+                      label: '+ Add @Mention',
+                      onClick: () => openCustomMentionModal('create')
+                    }}
                   />
+                  {ruleMention === 'custom' && renderCustomMentionChips(
+                    ruleMentionTargets,
+                    idx => setRuleMentionTargets(prev => {
+                      const next = prev.filter((_, i) => i !== idx);
+                      if (next.length === 0) setRuleMention('none');
+                      return next;
+                    }),
+                    () => openCustomMentionModal('create')
+                  )}
                 </div>
 
                 <div className="blk" style={{ padding: '11px 14px' }}>
-                  <div className="k">AND CHAT SCOPE</div>
+                  <div className="k">APPLY TO (GROUPS / CHATS)</div>
+                  <span style={{ fontSize: '11px', color: '#64748B' }}>Apply to all chats, all groups, or specific selected groups/chats:</span>
                   <CustomSelect
                     value={ruleCondition}
-                    onChange={setRuleCondition}
+                    onChange={val => {
+                      setRuleCondition(val);
+                      setRuleBuilderError('');
+                    }}
                     marginTop="4px"
                     height={34}
                     options={[
-                      { value: 'All chats', label: 'All chats (including groups)' },
-                      { value: 'Chat is not a group', label: 'Chat is not a group (Direct only)' },
-                      { value: 'Group chats only', label: 'Group chats only' }
+                      { value: 'All chats', label: 'All chats (Groups & Direct messages)' },
+                      { value: 'Group chats only', label: 'All group chats' },
+                      { value: 'Selected chats', label: 'Selected groups / chats (Pick 1, 2, 3+...)' },
+                      { value: 'Chat is not a group', label: 'Direct messages only (1-on-1)' }
                     ]}
                   />
+                  {ruleCondition === 'Selected chats' && renderTargetChatPicker({
+                    selectedJids: ruleTargetChats,
+                    onChange: setRuleTargetChats,
+                    searchValue: ruleTargetChatSearch,
+                    onSearchChange: setRuleTargetChatSearch
+                  })}
                 </div>
 
                 <div className="blk" style={{ padding: '11px 14px' }}>
@@ -4652,6 +6515,12 @@ export default function Home() {
                     </div>
                   )}
                 </div>
+
+                {ruleBuilderError && (
+                  <div style={{ fontSize: '12px', color: '#DC2626', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '7px 10px' }}>
+                    {ruleBuilderError}
+                  </div>
+                )}
 
                 <div style={{ marginTop: 'auto', display: 'flex', gap: '10px' }}>
                   <button className="btn" onClick={handleSaveRule}>Save rule</button>
@@ -4731,21 +6600,15 @@ export default function Home() {
                   </button>
                 ))}
               </div>
-              <div style={{ width: '250px' }}>
+              <div style={{ width: '290px' }}>
                 <CustomSelect
                   value={auditChatFilter}
                   onChange={val => setAuditChatFilter(val)}
                   height={34}
                   searchable
                   searchPlaceholder="Search group or chat..."
-                  menuMaxHeight={320}
-                  options={[
-                    { value: '', label: 'All groups & chats' },
-                    ...chats
-                      .slice()
-                      .sort((a, b) => (a.name || a.jid).localeCompare(b.name || b.jid, undefined, { sensitivity: 'base' }))
-                      .map(c => ({ value: c.jid, label: c.name || c.jid }))
-                  ]}
+                  menuMaxHeight={360}
+                  options={buildChatSelectOptions(chats, { includeAllLabel: 'All groups & chats' })}
                 />
               </div>
             </div>
@@ -4762,9 +6625,21 @@ export default function Home() {
                       ? { label: 'Manual Reply', bg: '#DCFCE7', color: '#166534' }
                       : entry.event_type === 'alert_created'
                         ? { label: 'Alert Raised', bg: '#FEE2E2', color: '#991B1B' }
-                        : entry.event_type === 'alert_replied'
-                          ? { label: 'Alert Replied', bg: '#E0F2FE', color: '#075985' }
-                          : { label: 'Auto Reply', bg: '#F1F5F9', color: '#475569' };
+                        : entry.event_type === 'alert_edited'
+                          ? { label: 'Message Edited', bg: '#FEF3C7', color: '#92400E' }
+                          : entry.event_type === 'alert_replied'
+                            ? { label: 'Alert Replied', bg: '#E0F2FE', color: '#075985' }
+                            : { label: 'Auto Reply', bg: '#F1F5F9', color: '#475569' };
+
+                  const chatDisplay = entry.chat_name || entry.chat_jid || 'Workspace';
+                  const isGroupEntry = Boolean(entry.chat_jid?.endsWith('@g.us'));
+                  const normLabel = (v?: string | null) => String(v || '').replace(/^~\s*/, '').trim().toLowerCase();
+                  const showActor = Boolean(entry.actor && normLabel(entry.actor) !== normLabel(chatDisplay));
+                  const showTarget = Boolean(
+                    entry.target_person &&
+                    normLabel(entry.target_person) !== normLabel(chatDisplay) &&
+                    normLabel(entry.target_person) !== normLabel(entry.actor)
+                  );
 
                   return (
                     <div
@@ -4772,7 +6647,7 @@ export default function Home() {
                       style={{
                         border: '1px solid #E2EBE5',
                         borderRadius: '12px',
-                        padding: '10px 14px',
+                        padding: '11px 14px',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
@@ -4780,36 +6655,45 @@ export default function Home() {
                         background: '#FFFFFF'
                       }}
                     >
-                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '9999px', background: badge.bg, color: badge.color }}>
-                            {badge.label}
-                          </span>
-                          <span style={{ fontWeight: 700, fontSize: '13px', color: '#0B1F1A' }}>
-                            {entry.chat_name || entry.chat_jid || 'Workspace'}
-                          </span>
-                          {entry.actor && (
-                            <span className="mut" style={{ fontSize: '11px' }}>
-                              by <b>{entry.actor}</b>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '11px', flex: 1, minWidth: 0 }}>
+                        <Avatar
+                          jid={entry.chat_jid || undefined}
+                          initials={getInitials(chatDisplay)}
+                          isGroup={isGroupEntry}
+                          forceLoad
+                          size={34}
+                        />
+                        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '9999px', background: badge.bg, color: badge.color, whiteSpace: 'nowrap' }}>
+                              {badge.label}
                             </span>
-                          )}
-                          {entry.target_person && (
-                            <span style={{ fontSize: '11px', color: '#0369A1', fontWeight: 600 }}>
-                              · {entry.target_person}
+                            <span style={{ fontWeight: 700, fontSize: '13px', color: '#0B1F1A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '240px' }}>
+                              {chatDisplay}
                             </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: '12px', color: '#334155', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                          {entry.summary || entry.details || '—'}
-                        </div>
-                        {entry.details && entry.summary && (
-                          <div className="mut" style={{ fontSize: '11px' }}>
-                            {entry.details}
+                            {showActor && (
+                              <span className="mut" style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
+                                · by <b>{entry.actor}</b>
+                              </span>
+                            )}
+                            {showTarget && (
+                              <span style={{ fontSize: '11px', color: '#0369A1', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                · {entry.target_person}
+                              </span>
+                            )}
                           </div>
-                        )}
+                          <div style={{ fontSize: '12.5px', color: '#334155', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.4 }}>
+                            {entry.summary ? renderWhatsAppFormatted(entry.summary) : (entry.details || '—')}
+                          </div>
+                          {entry.details && entry.summary && (
+                            <div className="mut" style={{ fontSize: '11px' }}>
+                              {entry.details}
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                        <span className="mut" style={{ fontSize: '11px' }}>
+                        <span className="mut" style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
                           {new Date(entry.created_at).toLocaleString([], { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' })}
                         </span>
                         {entry.chat_jid && (
@@ -4871,7 +6755,7 @@ export default function Home() {
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '8px', alignItems: 'center' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(165px, 1fr) minmax(240px, 1.35fr) repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', alignItems: 'center' }}>
               <CustomSelect
                 value={searchType}
                 onChange={val => setSearchType(val as typeof searchType)}
@@ -4892,14 +6776,8 @@ export default function Home() {
                 height={34}
                 searchable
                 searchPlaceholder="Search group or chat..."
-                menuMaxHeight={320}
-                options={[
-                  { value: '', label: 'Group / Chat: All' },
-                  ...chats
-                    .slice()
-                    .sort((a, b) => (a.name || a.jid).localeCompare(b.name || b.jid, undefined, { sensitivity: 'base' }))
-                    .map(c => ({ value: c.jid, label: c.name || c.jid }))
-                ]}
+                menuMaxHeight={360}
+                options={buildChatSelectOptions(chats, { includeAllLabel: 'Group / Chat: All' })}
               />
               <input
                 className="in"
@@ -5050,38 +6928,74 @@ export default function Home() {
                     gap: '14px'
                   }}
                 >
-                  {/* Device Icon */}
+                  {/* Owner Profile Avatar */}
                   <div
                     style={{
                       width: '46px',
                       height: '46px',
-                      borderRadius: '12px',
-                      background: '#E7FCE3',
+                      borderRadius: '50%',
+                      background: 'linear-gradient(135deg, #25D366 0%, #128C7E 100%)',
+                      color: '#FFFFFF',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      flexShrink: 0
+                      fontWeight: 700,
+                      fontSize: '18px',
+                      flexShrink: 0,
+                      position: 'relative',
+                      overflow: 'hidden'
                     }}
                   >
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#008069" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-                      <line x1="8" y1="21" x2="16" y2="21" />
-                      <line x1="12" y1="17" x2="12" y2="21" />
-                    </svg>
+                    {(() => {
+                      const profile = getConnectedProfile();
+                      const firstChar = (profile.displayName || '').trim().charAt(0).toUpperCase();
+                      const isLetter = /^[A-Z0-9]$/.test(firstChar);
+                      return (
+                        <>
+                          {isLetter ? (
+                            firstChar
+                          ) : (
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                              <circle cx="12" cy="7" r="4" />
+                            </svg>
+                          )}
+                          {profile.ownerJid && (
+                            <img
+                              src={`${API_BASE}/api/avatar/${encodeURIComponent(profile.ownerJid)}`}
+                              alt={profile.displayName}
+                              onError={e => { e.currentTarget.style.display = 'none'; }}
+                              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
+                            />
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
-                  {/* Device / Phone Number Info */}
-                  <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: '15px', fontWeight: 600, color: '#111B21', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {formatPhoneNumber(connectionStatus.phone || connectionStatus.user)}
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#667781', marginTop: '2px' }}>
-                      <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: '#25D366' }} />
-                      <span style={{ fontWeight: 500, color: '#008069' }}>Active</span>
-                      <span>•</span>
-                      <span>WhatsApp Web</span>
-                    </div>
-                  </div>
+                  {/* Owner / Phone Number Info */}
+                  {(() => {
+                    const profile = getConnectedProfile();
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: '15px', fontWeight: 600, color: '#111B21', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {profile.displayName}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#667781', marginTop: '2px', flexWrap: 'wrap' }}>
+                          <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: '#25D366' }} />
+                          <span style={{ fontWeight: 500, color: '#008069' }}>Active</span>
+                          {profile.showPhoneSubline && (
+                            <>
+                              <span>•</span>
+                              <span>{profile.formattedPhone}</span>
+                            </>
+                          )}
+                          <span>•</span>
+                          <span>WhatsApp Web</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Log out button */}
                   <button
@@ -5166,7 +7080,7 @@ export default function Home() {
 
                     {connectMode === 'qr' ? (
                       <>
-                        {qrLoading || !connectionStatus.qrDataUrl ? (
+                        {qrLoading || isPairingConnecting || !connectionStatus.qrDataUrl ? (
                           <div
                             style={{
                               width: '230px',
@@ -5178,13 +7092,29 @@ export default function Home() {
                               alignItems: 'center',
                               justifyContent: 'center',
                               flexDirection: 'column',
-                              gap: '14px',
+                              gap: '12px',
+                              padding: '16px',
+                              textAlign: 'center',
                               boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.02)'
                             }}
                           >
-                            <div className="spinner" />
-                            <div className="mut" style={{ fontSize: '12px', fontWeight: 500, color: '#2B5A4E' }}>
-                              {qrLoading ? 'Refreshing QR code...' : 'Generating QR code...'}
+                            <div className="wa-line-spinner" aria-label="Loading">
+                              {Array.from({ length: 12 }).map((_, idx) => (
+                                <span
+                                  key={idx}
+                                  style={{
+                                    transform: `rotate(${idx * 30}deg)`,
+                                    animationDelay: `${((idx - 12) / 12).toFixed(3)}s`
+                                  }}
+                                />
+                              ))}
+                            </div>
+                            <div className="mut" style={{ fontSize: '12px', fontWeight: 600, color: '#0B2B26' }}>
+                              {isPairingConnecting
+                                ? 'Connecting...'
+                                : qrLoading
+                                  ? 'Refreshing QR code...'
+                                  : 'Generating QR code...'}
                             </div>
                           </div>
                         ) : (
@@ -5198,44 +7128,79 @@ export default function Home() {
                         )}
 
                         {/* Compact Refresh Icon Button directly under the QR code */}
-                        <button
-                          onClick={handleReconnect}
-                          disabled={qrLoading}
-                          title="Refresh QR Code"
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            background: '#F0F7F4',
-                            border: '1px solid #D3DFD9',
-                            borderRadius: '9999px',
-                            padding: '6px 14px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            color: '#0B2B26',
-                            cursor: qrLoading ? 'not-allowed' : 'pointer',
-                            opacity: qrLoading ? 0.7 : 1,
-                            transition: 'all 0.15s ease'
-                          }}
-                        >
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                        {!isPairingConnecting && (
+                          <button
+                            onClick={handleReconnect}
+                            disabled={qrLoading}
+                            title="Refresh QR Code"
                             style={{
-                              animation: qrLoading ? 'spin 0.75s linear infinite' : 'none'
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              background: '#F0F7F4',
+                              border: '1px solid #D3DFD9',
+                              borderRadius: '9999px',
+                              padding: '6px 14px',
+                              fontSize: '11px',
+                              fontWeight: 600,
+                              color: '#0B2B26',
+                              cursor: qrLoading ? 'not-allowed' : 'pointer',
+                              opacity: qrLoading ? 0.7 : 1,
+                              transition: 'all 0.15s ease'
                             }}
                           >
-                            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-                          </svg>
-                          {qrLoading ? 'Refreshing...' : 'Refresh QR'}
-                        </button>
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              style={{
+                                animation: qrLoading ? 'spin 0.75s linear infinite' : 'none'
+                              }}
+                            >
+                              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+                            </svg>
+                            {qrLoading ? 'Refreshing...' : 'Refresh QR'}
+                          </button>
+                        )}
                       </>
+                    ) : isPairingConnecting ? (
+                      <div
+                        style={{
+                          width: '230px',
+                          height: '230px',
+                          background: '#FBFDFB',
+                          border: '1px solid #E1EBE5',
+                          borderRadius: '18px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexDirection: 'column',
+                          gap: '12px',
+                          padding: '16px',
+                          textAlign: 'center',
+                          boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.02)'
+                        }}
+                      >
+                        <div className="wa-line-spinner" aria-label="Connecting">
+                          {Array.from({ length: 12 }).map((_, idx) => (
+                            <span
+                              key={idx}
+                              style={{
+                                transform: `rotate(${idx * 30}deg)`,
+                                animationDelay: `${((idx - 12) / 12).toFixed(3)}s`
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <div className="mut" style={{ fontSize: '12px', fontWeight: 600, color: '#0B2B26' }}>
+                          Connecting...
+                        </div>
+                      </div>
                     ) : (
                       /* Phone Pairing Code View */
                       <div style={{ width: '100%', maxWidth: '320px', display: 'flex', flexDirection: 'column', gap: '14px', alignItems: 'center' }}>
@@ -5245,7 +7210,7 @@ export default function Home() {
                           </label>
                           <input
                             type="text"
-                            placeholder="e.g. +1234567890"
+                            placeholder="e.g. +91 8863943053"
                             value={pairPhone}
                             onChange={(e) => setPairPhone(e.target.value)}
                             style={{
@@ -5279,7 +7244,7 @@ export default function Home() {
                           <div style={{ marginTop: '10px', textAlign: 'center', width: '100%', background: '#F0F7F4', border: '1px solid #B8DACB', borderRadius: '12px', padding: '16px' }}>
                             <div className="mut" style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>Your 8-Digit Pairing Code</div>
                             <div style={{ fontSize: '26px', fontWeight: 800, letterSpacing: '4px', color: '#0B2B26', margin: '8px 0', fontFamily: 'monospace' }}>
-                              {pairCode}
+                              {pairCode.length === 8 ? `${pairCode.slice(0, 4)}-${pairCode.slice(4)}` : pairCode}
                             </div>
                             <div className="mut" style={{ fontSize: '12px' }}>
                               Enter this code on your phone when prompted.
@@ -5358,7 +7323,8 @@ export default function Home() {
               </span>
             </div>
 
-            <div className="card" style={{ maxWidth: '640px', padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '16px', alignItems: 'start' }}>
+            <div className="card" style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>Chat Sync &amp; Visibility Scope</div>
                 <div className="mut" style={{ marginTop: '3px' }}>
@@ -5420,7 +7386,7 @@ export default function Home() {
                 <button
                   type="button"
                   className="btn"
-                  disabled={isApplyingScope || isSyncing}
+                  disabled={isSyncInProgress}
                   onClick={() => handleApplyChatScopeAndSync(pendingScope, true)}
                 >
                   <svg
@@ -5432,13 +7398,70 @@ export default function Home() {
                     strokeWidth="2.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    style={{ animation: (isApplyingScope || isSyncing) ? 'spin 0.75s linear infinite' : 'none' }}
+                    style={{ animation: isSyncInProgress ? 'spin 0.75s linear infinite' : 'none' }}
                   >
                     <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
                   </svg>
-                  {isApplyingScope || isSyncing ? 'Syncing...' : 'Sync Now'}
+                  {isSyncInProgress ? 'Syncing...' : 'Sync Now'}
                 </button>
               </div>
+            </div>
+
+            {/* Sync History Card */}
+            <div className="card" style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>Sync History</div>
+                  <div className="mut" style={{ marginTop: '3px' }}>
+                    {syncStatus.state === 'syncing'
+                      ? 'Syncing latest messages and media from WhatsApp...'
+                      : `${chatScope === 'groups' ? 'Group chats' : chatScope === 'direct' ? '1-on-1 chats' : 'Direct & group chats'} synced live ${syncStatus.lastSyncedAt ? '· Last updated ' + formatMessageTime(syncStatus.lastSyncedAt) : ''}`}
+                  </div>
+                </div>
+                {syncStatus.state === 'syncing' ? (
+                  <span className="pill pill-connecting">Sync in progress...</span>
+                ) : (
+                  <span className="pill pill-connected">Sync Complete · {chats.length} chats synced</span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto', paddingRight: '6px' }}>
+                {syncHistory.length === 0 ? (
+                  <div className="mut" style={{ fontSize: '12px', padding: '8px 0' }}>
+                    Current status: {syncStatus.message || `Synced ${chats.length} chats`}
+                    {syncStatus.lastSyncedAt ? ` (${formatMessageTime(syncStatus.lastSyncedAt)})` : ''}. Click Sync Now to record a new entry.
+                  </div>
+                ) : (
+                  syncHistory.map(item => (
+                    <div
+                      key={item.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        padding: '9px 12px',
+                        borderRadius: '12px',
+                        border: '1px solid #E1EBE5',
+                        background: '#F8FBF9'
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '12px', fontWeight: 600, color: '#0B1F1A' }}>
+                          {item.message || `Synced ${item.chats_count} chats · ${item.messages_count} messages`}
+                        </div>
+                        <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
+                          Scope: {item.scope === 'groups' ? 'Group chats only' : item.scope === 'direct' ? 'One-on-one only' : 'All chats'}
+                        </div>
+                      </div>
+                      <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
+                        {formatChatListTime(item.created_at)} · {formatMessageTime(item.created_at)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
             </div>
 
             {/* Chat & Rule Filter Background Theme Card */}
@@ -5526,62 +7549,6 @@ export default function Home() {
                     </label>
                   );
                 })}
-              </div>
-            </div>
-
-            {/* Sync History Card */}
-            <div className="card" style={{ maxWidth: '640px', padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>Sync History</div>
-                  <div className="mut" style={{ marginTop: '3px' }}>
-                    {syncStatus.state === 'syncing'
-                      ? 'Syncing latest messages and media from WhatsApp...'
-                      : `${chatScope === 'groups' ? 'Group chats' : chatScope === 'direct' ? '1-on-1 chats' : 'Direct & group chats'} synced live ${syncStatus.lastSyncedAt ? '· Last updated ' + formatMessageTime(syncStatus.lastSyncedAt) : ''}`}
-                  </div>
-                </div>
-                {syncStatus.state === 'syncing' ? (
-                  <span className="pill pill-connecting">Sync in progress...</span>
-                ) : (
-                  <span className="pill pill-connected">Sync Complete · {chats.length} chats synced</span>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto', paddingRight: '6px' }}>
-                {syncHistory.length === 0 ? (
-                  <div className="mut" style={{ fontSize: '12px', padding: '8px 0' }}>
-                    Current status: {syncStatus.message || `Synced ${chats.length} chats`}
-                    {syncStatus.lastSyncedAt ? ` (${formatMessageTime(syncStatus.lastSyncedAt)})` : ''}. Click Sync Now to record a new entry.
-                  </div>
-                ) : (
-                  syncHistory.map(item => (
-                    <div
-                      key={item.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        padding: '9px 12px',
-                        borderRadius: '12px',
-                        border: '1px solid #E1EBE5',
-                        background: '#F8FBF9'
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '12px', fontWeight: 600, color: '#0B1F1A' }}>
-                          {item.message || `Synced ${item.chats_count} chats · ${item.messages_count} messages`}
-                        </div>
-                        <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
-                          Scope: {item.scope === 'groups' ? 'Group chats only' : item.scope === 'direct' ? 'One-on-one only' : 'All chats'}
-                        </div>
-                      </div>
-                      <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
-                        {formatChatListTime(item.created_at)} · {formatMessageTime(item.created_at)}
-                      </span>
-                    </div>
-                  ))
-                )}
               </div>
             </div>
           </>
@@ -5789,30 +7756,51 @@ export default function Home() {
               </div>
               <CustomSelect
                 value={editMention}
-                onChange={setEditMention}
+                onChange={val => {
+                  setEditMention(val);
+                  setEditRuleError('');
+                }}
                 height={36}
-                options={[
-                  { value: 'none', label: 'No mention filter (Match by keywords only)' },
-                  { value: 'all', label: 'Mentions @all / @everyone (Group broadcasts)' },
-                  { value: 'owner', label: `Mentions Account Owner (${ownerInfo.name} · ${formatPhoneNumber(ownerInfo.phone)})` },
-                  { value: 'anyone', label: 'Mentions any person (@...)' }
-                ]}
+                options={getMentionSelectOptions(editMentionTargets, true)}
+                footerAction={{
+                  label: '+ Add @Mention',
+                  onClick: () => openCustomMentionModal('edit')
+                }}
               />
+              {editMention === 'custom' && renderCustomMentionChips(
+                editMentionTargets,
+                idx => setEditMentionTargets(prev => {
+                  const next = prev.filter((_, i) => i !== idx);
+                  if (next.length === 0) setEditMention('none');
+                  return next;
+                }),
+                () => openCustomMentionModal('edit')
+              )}
             </div>
 
-            {/* Field: Scope & Condition */}
+            {/* Field: Apply To (Groups / Chats) */}
             <div>
-              <div className="k" style={{ fontSize: '10px', color: '#475569', marginBottom: '4px' }}>CONVERSATION SCOPE</div>
+              <div className="k" style={{ fontSize: '10px', color: '#475569', marginBottom: '4px' }}>APPLY TO (GROUPS / CHATS)</div>
               <CustomSelect
                 value={editCondition}
-                onChange={setEditCondition}
+                onChange={val => {
+                  setEditCondition(val);
+                  setEditRuleError('');
+                }}
                 height={36}
                 options={[
                   { value: 'All chats', label: 'All chats (Groups & Direct messages)' },
-                  { value: 'Chat is a group', label: 'Chat is a group (Group conversations only)' },
-                  { value: 'Chat is not a group', label: 'Chat is not a group (Direct messages only)' }
+                  { value: 'Group chats only', label: 'All group chats' },
+                  { value: 'Selected chats', label: 'Selected groups / chats (Pick 1, 2, 3+...)' },
+                  { value: 'Chat is not a group', label: 'Direct messages only (1-on-1)' }
                 ]}
               />
+              {editCondition === 'Selected chats' && renderTargetChatPicker({
+                selectedJids: editTargetChats,
+                onChange: setEditTargetChats,
+                searchValue: editTargetChatSearch,
+                onSearchChange: setEditTargetChatSearch
+              })}
 
               {/* Group Conversation note */}
               <div style={{ marginTop: '8px', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '8px', padding: '9px 12px', fontSize: '11px', color: '#0369A1', lineHeight: '1.45' }}>
@@ -5828,7 +7816,7 @@ export default function Home() {
                   </span>
                 </div>
                 <div style={{ marginTop: '2px' }}>
-                  Rules configured for <i>&quot;Chat is not a group&quot;</i> will not match inside group chats. Use <b>All chats</b> or <b>Chat is a group</b> to include group messages.
+                  Rules configured for <i>&quot;Direct messages only&quot;</i> will not match inside group chats. Use <b>All chats</b>, <b>All group chats</b>, or pick specific groups.
                 </div>
               </div>
             </div>
@@ -5891,6 +7879,12 @@ export default function Home() {
               </label>
             </div>
 
+            {editRuleError && (
+              <div style={{ fontSize: '12px', color: '#DC2626', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '7px 10px' }}>
+                {editRuleError}
+              </div>
+            )}
+
             {/* Modal Actions Footer */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid #F1F5F9', paddingTop: '16px', marginTop: '6px' }}>
               <button
@@ -5948,6 +7942,256 @@ export default function Home() {
                   {isSavingRule ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== ADD CUSTOM @MENTION PERSON MODAL ==================== */}
+      {mentionModalTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10050,
+            padding: '20px'
+          }}
+          onClick={e => {
+            if (e.target === e.currentTarget) setMentionModalTarget(null);
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              maxHeight: '88vh',
+              overflowY: 'auto',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+              border: '1px solid #E1EBE5',
+              padding: '22px 24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '16px', color: '#0B1F1A' }}>
+                  Add Custom @Mention Person
+                </div>
+                <div className="mut" style={{ fontSize: '12px', marginTop: '3px' }}>
+                  Search a synced contact or enter a name &amp; phone number to match when they are @mentioned.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                onClick={() => setMentionModalTarget(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            {contactSuggestions.length > 0 && (
+              <div>
+                <div className="k" style={{ marginBottom: '4px' }}>SEARCH SYNCED CONTACTS</div>
+                <CustomSelect
+                  value={mentionModalContactPick}
+                  onChange={val => {
+                    const c = contactSuggestions.find(item => (item.jid || item.phone || item.name) === val);
+                    if (c) {
+                      const cleanName = c.name.replace(/^~\s*/, '').trim();
+                      const cleanPhone = (c.phone || '').replace(/\D/g, '');
+                      setMentionModalDraft(prev => {
+                        const exists = prev.some(p =>
+                          (c.jid && p.jid === c.jid) ||
+                          (cleanPhone && p.phone === cleanPhone) ||
+                          p.name.toLowerCase() === cleanName.toLowerCase()
+                        );
+                        if (exists) return prev;
+                        return [...prev, { name: cleanName, phone: cleanPhone || null, jid: c.jid || null, lid: c.lid || null }];
+                      });
+                      setMentionModalContactPick('');
+                      setMentionModalError('');
+                    }
+                  }}
+                  height={36}
+                  searchable
+                  searchPlaceholder="Search contact by name..."
+                  searchMatchMode="prefix"
+                  menuMaxHeight={300}
+                  options={[
+                    { value: '', label: 'Select a contact to add...' },
+                    ...contactSuggestions.map(c => ({
+                      value: c.jid || c.phone || c.name,
+                      label: c.phone ? `${c.name} (${formatPhoneNumber(c.phone)})` : c.name,
+                      searchText: c.name,
+                      optionContent: (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '9px', flex: 1, minWidth: 0 }}>
+                          <Avatar
+                            jid={c.jid}
+                            initials={c.name.slice(0, 1).toUpperCase()}
+                            version={c.avatar_ver}
+                            forceLoad
+                            size={30}
+                          />
+                          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.3 }}>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                              {c.name}
+                            </span>
+                            {c.phone && (
+                              <span className="mut" style={{ fontSize: '11px' }}>
+                                {formatPhoneNumber(c.phone)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    }))
+                  ]}
+                />
+              </div>
+            )}
+
+            <div>
+              <div className="k" style={{ marginBottom: '6px' }}>SELECTED @MENTION TARGETS ({mentionModalDraft.length})</div>
+              {mentionModalDraft.length === 0 ? (
+                <div className="mut" style={{ fontSize: '12px', padding: '10px 12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                  No people added yet. Pick a contact above or enter details manually.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {mentionModalDraft.map((t, idx) => (
+                    <span
+                      key={`${t.jid || t.phone || t.name}-${idx}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        background: '#ECFDF5',
+                        color: '#065F46',
+                        border: '1px solid #A7F3D0',
+                        borderRadius: '9999px',
+                        padding: '4px 10px',
+                        fontSize: '12px',
+                        fontWeight: 600
+                      }}
+                    >
+                      <span>@{t.name}{t.phone ? ` · ${formatPhoneNumber(t.phone)}` : ''}</span>
+                      <button
+                        type="button"
+                        onClick={() => setMentionModalDraft(prev => prev.filter((_, i) => i !== idx))}
+                        style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, fontSize: '12px', fontWeight: 700, lineHeight: 1 }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="blk" style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px', background: '#F8FAFC' }}>
+              <div className="k" style={{ fontSize: '10px', color: '#475569' }}>OR ADD BY NAME / NUMBER</div>
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>Person Name / @Handle</div>
+                <input
+                  className="in"
+                  style={{ width: '100%', height: '34px', background: '#FFFFFF' }}
+                  placeholder="e.g. Sam or Rahul Sharma"
+                  value={mentionModalName}
+                  onChange={e => setMentionModalName(e.target.value)}
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>Phone Number (with country code, optional)</div>
+                <input
+                  className="in"
+                  style={{ width: '100%', height: '34px', background: '#FFFFFF' }}
+                  placeholder="e.g. +91 98765 43210"
+                  value={mentionModalPhone}
+                  onChange={e => setMentionModalPhone(e.target.value)}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ height: '32px', padding: '0 14px', fontSize: '12px' }}
+                  onClick={() => {
+                    const cleanName = mentionModalName.replace(/^[@~\s]+/, '').trim();
+                    const cleanPhone = mentionModalPhone.replace(/\D/g, '');
+                    if (!cleanName && !cleanPhone) {
+                      setMentionModalError('Enter a name or phone number to add.');
+                      return;
+                    }
+                    const display = cleanName || formatPhoneNumber(cleanPhone) || cleanPhone;
+                    setMentionModalDraft(prev => {
+                      const exists = prev.some(p =>
+                        (cleanPhone && p.phone === cleanPhone) ||
+                        p.name.toLowerCase() === display.toLowerCase()
+                      );
+                      if (exists) return prev;
+                      return [...prev, {
+                        name: display,
+                        phone: cleanPhone || null,
+                        jid: cleanPhone ? `${cleanPhone}@s.whatsapp.net` : null,
+                        lid: null
+                      }];
+                    });
+                    setMentionModalName('');
+                    setMentionModalPhone('');
+                    setMentionModalError('');
+                  }}
+                >
+                  + Add Person
+                </button>
+              </div>
+            </div>
+
+            {mentionModalError && (
+              <div style={{ fontSize: '12px', color: '#DC2626' }}>{mentionModalError}</div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #EDF2EF', paddingTop: '12px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setMentionModalTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  if (mentionModalDraft.length === 0) {
+                    setMentionModalError('Add at least one person or click Cancel.');
+                    return;
+                  }
+                  if (mentionModalTarget === 'create') {
+                    setRuleMentionTargets(mentionModalDraft);
+                    setRuleMention('custom');
+                    setRuleBuilderError('');
+                  } else {
+                    setEditMentionTargets(mentionModalDraft);
+                    setEditMention('custom');
+                    setEditRuleError('');
+                  }
+                  setMentionModalTarget(null);
+                }}
+              >
+                Apply @Mention Filter
+              </button>
             </div>
           </div>
         </div>
@@ -6036,7 +8280,7 @@ export default function Home() {
               <button
                 type="button"
                 className="btn btn-secondary"
-                disabled={isApplyingScope}
+                disabled={isSyncInProgress}
                 onClick={() => handleApplyChatScopeAndSync('all', false)}
               >
                 Keep All &amp; Close
@@ -6044,10 +8288,448 @@ export default function Home() {
               <button
                 type="button"
                 className="btn"
-                disabled={isApplyingScope}
+                disabled={isSyncInProgress}
                 onClick={() => handleApplyChatScopeAndSync(pendingScope, true)}
               >
-                {isApplyingScope ? 'Applying & Syncing...' : 'Apply & Sync Now'}
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ animation: isSyncInProgress ? 'spin 0.75s linear infinite' : 'none' }}
+                >
+                  <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+                </svg>
+                {isSyncInProgress ? 'Applying & Syncing...' : 'Apply & Sync Now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== COMPOSE MANUAL GROUP REPLY MODAL ==================== */}
+      {showGroupComposeModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10001,
+            padding: '20px'
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '560px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+              border: '1px solid #E1EBE5',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 700, fontSize: '17px', color: '#0B1F1A' }}>
+                    Compose Manual Reply
+                  </span>
+                  <span style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    background: '#E0F2FE',
+                    color: '#0369A1',
+                    padding: '2px 8px',
+                    borderRadius: '9999px'
+                  }}>
+                    Manual · Not Automated
+                  </span>
+                </div>
+                <div className="mut" style={{ fontSize: '12px', marginTop: '4px' }}>
+                  Write and send a one-off manual message directly into any synced chat or group from the dashboard.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                onClick={() => setShowGroupComposeModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            {!isConnected && (
+              <div style={{
+                padding: '9px 12px',
+                borderRadius: '10px',
+                background: '#FEF3C7',
+                border: '1px solid #FDE68A',
+                color: '#92400E',
+                fontSize: '12px'
+              }}>
+                WhatsApp is not connected right now. Connect your device before sending a reply.
+              </div>
+            )}
+
+            <div>
+              <div className="k" style={{ marginBottom: '6px' }}>TARGET CHAT OR GROUP</div>
+              {(() => {
+                const chatOptions = buildChatSelectOptions(chats);
+                return chatOptions.length > 0 ? (
+                  <CustomSelect
+                    value={composeGroupJid}
+                    onChange={val => {
+                      setComposeGroupJid(val);
+                      setComposeQuotedMsgId('');
+                      setComposeStatus(null);
+                      void loadComposeGroupMessages(val);
+                    }}
+                    height={38}
+                    searchable
+                    searchPlaceholder="Search chat or group by name..."
+                    menuMaxHeight={320}
+                    options={chatOptions}
+                  />
+                ) : (
+                  <div className="blk mut" style={{ padding: '10px 12px', fontSize: '12px' }}>
+                    No synced chats found yet. Run Sync Now first.
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div>
+              <div className="k" style={{ marginBottom: '6px' }}>QUOTE A RECENT MESSAGE (OPTIONAL)</div>
+              <CustomSelect
+                value={composeQuotedMsgId}
+                onChange={val => setComposeQuotedMsgId(val)}
+                height={36}
+                searchable
+                searchPlaceholder="Search recent messages..."
+                menuMaxHeight={240}
+                options={[
+                  { value: '', label: composeLoadingMsgs ? 'Loading recent messages...' : 'No quote — send directly to chat' },
+                  ...composeGroupMessages
+                    .filter(m => m.text && m.text.trim())
+                    .map(m => {
+                      const snippet = m.text.replace(/\s+/g, ' ').trim();
+                      const clipped = snippet.length > 68 ? snippet.slice(0, 68) + '...' : snippet;
+                      const who = m.from_me ? 'Me' : (m.sender || 'Member');
+                      return { value: m.id, label: `${who}: ${clipped}` };
+                    })
+                ]}
+              />
+            </div>
+
+            <div>
+              <div className="k" style={{ marginBottom: '6px' }}>MANUAL MESSAGE</div>
+              <textarea
+                ref={composeTextareaRef}
+                className="in"
+                rows={4}
+                style={{ width: '100%', padding: '10px 12px', resize: 'vertical', lineHeight: 1.45, fontFamily: 'inherit' }}
+                value={composeMessageText}
+                onChange={e => setComposeMessageText(e.target.value)}
+                onKeyDown={e => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSendManualGroupReply();
+                  }
+                }}
+              />
+            </div>
+
+            {composeStatus && (
+              <div style={{
+                padding: '8px 12px',
+                borderRadius: '10px',
+                fontSize: '12px',
+                fontWeight: 500,
+                background: composeStatus.type === 'success' ? '#ECFDF5' : '#FEF2F2',
+                border: `1px solid ${composeStatus.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
+                color: composeStatus.type === 'success' ? '#065F46' : '#B91C1C'
+              }}>
+                {composeStatus.text}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', paddingTop: '4px', flexWrap: 'wrap' }}>
+              <div className="mut" style={{ fontSize: '11px' }}>
+                Recorded in Audit Log as <b>Manual Reply</b>.
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {composeGroupJid && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setShowGroupComposeModal(false);
+                      setTab('inbox');
+                      handleSelectChat(composeGroupJid);
+                    }}
+                  >
+                    Open in Inbox
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowGroupComposeModal(false)}
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!isConnected || !composeGroupJid || !composeMessageText.trim() || isSendingCompose}
+                  onClick={handleSendManualGroupReply}
+                >
+                  {isSendingCompose ? 'Sending...' : 'Send Manual Reply'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== IMAGE PREVIEW LIGHTBOX MODAL ==================== */}
+      {previewImage && (
+        <div
+          onClick={() => setPreviewImage(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(11, 20, 26, 0.9)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            flexDirection: 'column',
+            zIndex: 10002
+          }}
+        >
+          {/* Top bar with sender/filename + Download & Close buttons */}
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '14px 20px',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+              color: '#E9EDEF',
+              gap: '12px'
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '14px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {previewImage.sender || previewImage.fileName}
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#8696A0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {previewImage.timestamp ? `${formatMessageTime(previewImage.timestamp)} · ` : ''}{previewImage.fileName}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+              <a
+                href={previewImage.downloadUrl}
+                download={previewImage.fileName}
+                title={`Download ${previewImage.fileName}`}
+                aria-label={`Download ${previewImage.fileName}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  height: '36px',
+                  padding: '0 14px',
+                  borderRadius: '9999px',
+                  background: 'rgba(255, 255, 255, 0.12)',
+                  color: '#E9EDEF',
+                  fontSize: '12.5px',
+                  fontWeight: 500,
+                  textDecoration: 'none'
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <path d="m7 10 5 5 5-5" />
+                  <path d="M12 15V3" />
+                </svg>
+                Download
+              </a>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                title="Close preview (Esc)"
+                aria-label="Close preview"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: 'rgba(255, 255, 255, 0.12)',
+                  color: '#E9EDEF',
+                  fontSize: '16px',
+                  cursor: 'pointer'
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+
+          {/* Centered image preserving original aspect ratio */}
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '24px'
+            }}
+          >
+            <img
+              src={previewImage.url}
+              alt={previewImage.fileName}
+              onClick={e => e.stopPropagation()}
+              style={{
+                display: 'block',
+                width: 'auto',
+                height: 'auto',
+                maxWidth: '90vw',
+                maxHeight: '82vh',
+                objectFit: 'contain',
+                borderRadius: '8px',
+                boxShadow: '0 20px 50px rgba(0, 0, 0, 0.5)'
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* ==================== LOGOUT CONFIRMATION MODAL ==================== */}
+      {showLogoutModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10001,
+            padding: '20px'
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '440px',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+              border: '1px solid #E1EBE5',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px'
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '17px', color: '#0B1F1A' }}>
+                Log out of Wapflow
+              </div>
+              <div className="mut" style={{ marginTop: '6px', fontSize: '12px', lineHeight: 1.5 }}>
+                Your WhatsApp session will be disconnected and hidden from this workspace. If you keep your data, it stays isolated to your Wapflow ID for <strong>7 days</strong> and is automatically deleted if you don&apos;t log back in.
+              </div>
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '12px',
+                padding: '12px 14px',
+                borderRadius: '14px',
+                border: deleteDataOnLogout ? '1.5px solid #EF4444' : '1px solid #E1EBE5',
+                background: deleteDataOnLogout ? '#FFF1F2' : '#F8FAFC',
+                cursor: 'pointer',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={deleteDataOnLogout}
+                onChange={e => setDeleteDataOnLogout(e.target.checked)}
+                disabled={isLoggingOut}
+                style={{
+                  width: '17px',
+                  height: '17px',
+                  marginTop: '2px',
+                  accentColor: '#EF4444',
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '13px', color: deleteDataOnLogout ? '#991B1B' : '#0B1F1A' }}>
+                  Delete my data from Wapflow
+                </div>
+                <div className="mut" style={{ fontSize: '11px', marginTop: '2px', lineHeight: 1.4 }}>
+                  Permanently delete synced chats, messages, alerts, automation rules, and media for this account immediately.
+                </div>
+              </div>
+            </label>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '4px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isLoggingOut}
+                onClick={() => {
+                  setShowLogoutModal(false);
+                  setDeleteDataOnLogout(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={isLoggingOut}
+                onClick={confirmLogout}
+                style={{
+                  padding: '8px 18px',
+                  borderRadius: '10px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: isLoggingOut ? 'not-allowed' : 'pointer',
+                  background: '#EF4444',
+                  color: '#FFFFFF',
+                  border: '1px solid #DC2626'
+                }}
+              >
+                {isLoggingOut ? 'Logging out...' : deleteDataOnLogout ? 'Log out & Delete Data' : 'Log out'}
               </button>
             </div>
           </div>

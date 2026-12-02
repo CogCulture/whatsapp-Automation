@@ -1,4 +1,5 @@
 const { DatabaseSync } = require('node:sqlite');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -7,190 +8,302 @@ if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
-const dbPath = path.join(dataDir, 'whatsapp.db');
-const db = new DatabaseSync(dbPath);
-
-// Enable WAL mode & 5s busy timeout to prevent database locked errors
-try {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-  `);
-} catch (e) {}
-
-// Initialize Tables
-db.exec(`
-  CREATE TABLE IF NOT EXISTS chats (
-    jid TEXT PRIMARY KEY,
-    name TEXT,
-    unread_count INTEGER DEFAULT 0,
-    last_message TEXT,
-    last_message_time INTEGER,
-    updated_at INTEGER
-  );
-
-  CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    chat_jid TEXT,
-    sender TEXT,
-    text TEXT,
-    timestamp INTEGER,
-    from_me INTEGER DEFAULT 0,
-    status TEXT DEFAULT 'received',
-    participant TEXT,
-    FOREIGN KEY(chat_jid) REFERENCES chats(jid)
-  );
-
-  CREATE TABLE IF NOT EXISTS rules (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    keyword TEXT NOT NULL,
-    condition TEXT DEFAULT 'Chat is not a group',
-    action TEXT DEFAULT 'Auto-reply',
-    template TEXT NOT NULL,
-    delay_sec INTEGER DEFAULT 2,
-    enabled INTEGER DEFAULT 1
-  );
-
-  CREATE TABLE IF NOT EXISTS trigger_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    rule_id INTEGER,
-    rule_name TEXT,
-    chat_jid TEXT,
-    contact_name TEXT,
-    matched_keyword TEXT,
-    action_taken TEXT,
-    created_at INTEGER
-  );
-
-  CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS contacts (
-    jid TEXT PRIMARY KEY,
-    name TEXT,
-    notify TEXT,
-    phone TEXT,
-    lid TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS watched_people (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    phone TEXT,
-    jid TEXT,
-    lid TEXT,
-    created_at INTEGER
-  );
-
-  CREATE TABLE IF NOT EXISTS alerts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    alert_type TEXT NOT NULL DEFAULT 'watched_person',
-    watched_person_id INTEGER,
-    watched_person_name TEXT,
-    chat_jid TEXT NOT NULL,
-    chat_name TEXT,
-    message_id TEXT NOT NULL UNIQUE,
-    sender_jid TEXT,
-    sender_name TEXT,
-    message_text TEXT,
-    message_timestamp INTEGER,
-    status TEXT NOT NULL DEFAULT 'pending',
-    reply_type TEXT,
-    reply_msg_id TEXT,
-    reply_sender TEXT,
-    reply_text TEXT,
-    replied_at INTEGER,
-    llm_verified INTEGER DEFAULT 0,
-    llm_notes TEXT,
-    created_at INTEGER
-  );
-
-  CREATE TABLE IF NOT EXISTS sync_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    scope TEXT NOT NULL DEFAULT 'all',
-    chats_count INTEGER DEFAULT 0,
-    messages_count INTEGER DEFAULT 0,
-    message TEXT,
-    created_at INTEGER
-  );
-
-  CREATE TABLE IF NOT EXISTS audit_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_type TEXT NOT NULL,
-    chat_jid TEXT,
-    chat_name TEXT,
-    actor TEXT,
-    target_person TEXT,
-    message_id TEXT,
-    summary TEXT,
-    details TEXT,
-    created_at INTEGER
-  );
-`);
-
-try { db.exec('ALTER TABLE messages ADD COLUMN quoted_stanza_id TEXT;'); } catch (e) {}
-try { db.exec('CREATE INDEX IF NOT EXISTS idx_alerts_chat_status ON alerts(chat_jid, status);'); } catch (e) {}
-try { db.exec('CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(message_timestamp DESC);'); } catch (e) {}
-try { db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);'); } catch (e) {}
-try { db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_type_msg ON audit_logs(event_type, message_id);'); } catch (e) {}
-
-
-
-// Seed default rules only if rules table is empty
-const rulesCount = db.prepare('SELECT COUNT(*) as count FROM rules').get().count;
-if (rulesCount === 0) {
-  const insertRule = db.prepare(`
-    INSERT INTO rules (name, keyword, condition, action, template, delay_sec, enabled)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-  
-  insertRule.run('Send rate card', 'price, rate, cost', 'Chat is not a group', 'Send rate card PDF', 'Hey {name} 👋 Sending our rate card now.', 5, 1);
-  insertRule.run('Order tracking link', 'order, track, status', 'Chat is not a group', 'Track link', 'Your order is being processed! Track it here: https://track.example.com', 2, 1);
-  insertRule.run('Book a demo', 'demo, schedule, meeting', 'Chat is not a group', 'Book slot', 'We would love to show you a demo! Pick a convenient slot: https://cal.example.com/demo', 2, 1);
-  insertRule.run('After-hours reply', 'help, support, urgent', 'Received after 9 PM', 'Escalate', 'Thanks for reaching out! Our team is currently offline and will reply first thing in the morning.', 0, 0);
+const tenantsRoot = path.join(dataDir, 'tenants');
+if (!fs.existsSync(tenantsRoot)) {
+  fs.mkdirSync(tenantsRoot, { recursive: true });
 }
 
-// Add participant column to messages if missing
-try {
-  db.exec('ALTER TABLE messages ADD COLUMN participant TEXT;');
-} catch (e) {}
+const accountsFile = path.join(dataDir, 'accounts.json');
+const TENANT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-// Add mention column to rules if missing
-try {
-  db.exec("ALTER TABLE rules ADD COLUMN mention TEXT DEFAULT 'none';");
-} catch (e) {}
+let db = null;
+let activeAccount = null;
+let activeTenantDir = null;
 
-// Add media columns to messages if missing
-try { db.exec('ALTER TABLE messages ADD COLUMN media_type TEXT;'); } catch (e) {}
-try { db.exec('ALTER TABLE messages ADD COLUMN media_filename TEXT;'); } catch (e) {}
-try { db.exec('ALTER TABLE messages ADD COLUMN media_mimetype TEXT;'); } catch (e) {}
-try { db.exec('ALTER TABLE messages ADD COLUMN media_size INTEGER;'); } catch (e) {}
-try { db.exec('ALTER TABLE messages ADD COLUMN media_path TEXT;'); } catch (e) {}
-try { db.exec('ALTER TABLE messages ADD COLUMN raw_message TEXT;'); } catch (e) {}
+function readAccountsRegistry() {
+  try {
+    if (!fs.existsSync(accountsFile)) return [];
+    const parsed = JSON.parse(fs.readFileSync(accountsFile, 'utf8'));
+    return Array.isArray(parsed?.accounts) ? parsed.accounts : [];
+  } catch (e) {
+    return [];
+  }
+}
 
-// High performance indexes to ensure instant <10ms queries across 40k+ messages
-try {
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_messages_chat_jid ON messages(chat_jid);
-    CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
-    CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, timestamp DESC);
-    CREATE INDEX IF NOT EXISTS idx_chats_last_message_time ON chats(last_message_time);
-    CREATE INDEX IF NOT EXISTS idx_contacts_phone ON contacts(phone);
-    CREATE INDEX IF NOT EXISTS idx_contacts_lid ON contacts(lid);
+function writeAccountsRegistry(accounts) {
+  try {
+    fs.writeFileSync(accountsFile, JSON.stringify({ accounts }, null, 2));
+  } catch (e) {
+    console.error('[DB] Failed to write accounts registry:', e);
+  }
+}
+
+function purgeExpiredTenants() {
+  const accounts = readAccountsRegistry();
+  if (!accounts.length) return 0;
+  const now = Date.now();
+  const kept = [];
+  let purged = 0;
+
+  for (const acc of accounts) {
+    const isExpired =
+      acc &&
+      acc.userId &&
+      acc.userId !== activeAccount?.userId &&
+      typeof acc.loggedOutAt === 'number' &&
+      now - acc.loggedOutAt >= TENANT_RETENTION_MS;
+
+    if (isExpired) {
+      try {
+        fs.rmSync(path.join(tenantsRoot, acc.userId), { recursive: true, force: true });
+      } catch (e) {}
+      purged++;
+      console.log(`[DB] Auto-deleted expired tenant data for ${acc.userId} (logged out > 7 days)`);
+    } else if (acc && acc.userId) {
+      kept.push(acc);
+    }
+  }
+
+  if (purged > 0) {
+    writeAccountsRegistry(kept);
+  }
+  return purged;
+}
+
+function initTenantDatabase(database) {
+  // Enable WAL mode & 5s busy timeout to prevent database locked errors
+  try {
+    database.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+    `);
+  } catch (e) {}
+
+  // Initialize Tables
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS chats (
+      jid TEXT PRIMARY KEY,
+      name TEXT,
+      unread_count INTEGER DEFAULT 0,
+      last_message TEXT,
+      last_message_time INTEGER,
+      updated_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      chat_jid TEXT,
+      sender TEXT,
+      text TEXT,
+      timestamp INTEGER,
+      from_me INTEGER DEFAULT 0,
+      status TEXT DEFAULT 'received',
+      participant TEXT,
+      FOREIGN KEY(chat_jid) REFERENCES chats(jid)
+    );
+
+    CREATE TABLE IF NOT EXISTS rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      condition TEXT DEFAULT 'Chat is not a group',
+      action TEXT DEFAULT 'Auto-reply',
+      template TEXT NOT NULL,
+      delay_sec INTEGER DEFAULT 2,
+      enabled INTEGER DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS trigger_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      rule_id INTEGER,
+      rule_name TEXT,
+      chat_jid TEXT,
+      contact_name TEXT,
+      matched_keyword TEXT,
+      action_taken TEXT,
+      created_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS contacts (
+      jid TEXT PRIMARY KEY,
+      name TEXT,
+      notify TEXT,
+      phone TEXT,
+      lid TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS watched_people (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      phone TEXT,
+      jid TEXT,
+      lid TEXT,
+      created_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      alert_type TEXT NOT NULL DEFAULT 'watched_person',
+      watched_person_id INTEGER,
+      watched_person_name TEXT,
+      chat_jid TEXT NOT NULL,
+      chat_name TEXT,
+      message_id TEXT NOT NULL UNIQUE,
+      sender_jid TEXT,
+      sender_name TEXT,
+      message_text TEXT,
+      message_timestamp INTEGER,
+      status TEXT NOT NULL DEFAULT 'pending',
+      reply_type TEXT,
+      reply_msg_id TEXT,
+      reply_sender TEXT,
+      reply_text TEXT,
+      replied_at INTEGER,
+      llm_verified INTEGER DEFAULT 0,
+      llm_notes TEXT,
+      created_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT 'all',
+      chats_count INTEGER DEFAULT 0,
+      messages_count INTEGER DEFAULT 0,
+      message TEXT,
+      created_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      chat_jid TEXT,
+      chat_name TEXT,
+      actor TEXT,
+      target_person TEXT,
+      message_id TEXT,
+      summary TEXT,
+      details TEXT,
+      created_at INTEGER
+    );
   `);
-} catch (e) {}
 
-// Avatar cache version (bumped whenever the cached DP for a chat changes)
-try { db.exec('ALTER TABLE chats ADD COLUMN avatar_ver INTEGER DEFAULT 0;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN quoted_stanza_id TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN is_edited INTEGER DEFAULT 0;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN previous_text TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN reply_sender_jid TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN is_edited INTEGER DEFAULT 0;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN edited_at INTEGER;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN previous_message_text TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN reply_is_edited INTEGER DEFAULT 0;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN reply_edited_at INTEGER;'); } catch (e) {}
+  try { database.exec('ALTER TABLE alerts ADD COLUMN previous_reply_text TEXT;'); } catch (e) {}
+  try {
+    database.exec(`
+      DELETE FROM alerts
+      WHERE alert_type = 'watched_person'
+        AND watched_person_id IN (
+          SELECT id FROM watched_people WHERE alerts.message_timestamp < watched_people.created_at
+        )
+    `);
+    database.exec(`
+      DELETE FROM audit_logs
+      WHERE event_type IN ('alert_created', 'alert_replied')
+        AND target_person IN (SELECT name FROM watched_people)
+        AND created_at < (
+          SELECT MIN(w.created_at) FROM watched_people w WHERE w.name = audit_logs.target_person
+        )
+    `);
+  } catch (e) {}
+  try { database.exec('CREATE INDEX IF NOT EXISTS idx_alerts_chat_status ON alerts(chat_jid, status);'); } catch (e) {}
+  try { database.exec('CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(message_timestamp DESC);'); } catch (e) {}
+  try { database.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);'); } catch (e) {}
+  try { database.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_type_msg ON audit_logs(event_type, message_id);'); } catch (e) {}
+
+  // Remove predefined rules that are no longer part of the app
+  const rulesSeeded = database.prepare("SELECT value FROM settings WHERE key = 'rules_seeded'").get();
+  const rulesCount = database.prepare('SELECT COUNT(*) as count FROM rules').get().count;
+  if (rulesCount > 0) {
+    database.prepare(`
+      DELETE FROM rules
+      WHERE name IN ('Send rate card', 'Order tracking link', 'Book a demo', 'After-hours reply')
+    `).run();
+  }
+  if (!rulesSeeded) {
+    database.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('rules_seeded', '1')").run();
+  }
+
+  // Add participant column to messages if missing
+  try { database.exec('ALTER TABLE messages ADD COLUMN participant TEXT;'); } catch (e) {}
+
+  // Add mention & target columns to rules if missing
+  try { database.exec("ALTER TABLE rules ADD COLUMN mention TEXT DEFAULT 'none';"); } catch (e) {}
+  try { database.exec('ALTER TABLE rules ADD COLUMN mention_targets TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE rules ADD COLUMN target_chats TEXT;'); } catch (e) {}
+
+  try {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS group_admins (
+        group_jid TEXT NOT NULL,
+        participant_jid TEXT NOT NULL,
+        phone TEXT,
+        lid TEXT,
+        role TEXT DEFAULT 'admin',
+        updated_at INTEGER,
+        PRIMARY KEY (group_jid, participant_jid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_admins_group ON group_admins(group_jid);
+    `);
+  } catch (e) {}
+
+  // Add media columns to messages if missing
+  try { database.exec('ALTER TABLE messages ADD COLUMN media_type TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN media_filename TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN media_mimetype TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN media_size INTEGER;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN media_path TEXT;'); } catch (e) {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN raw_message TEXT;'); } catch (e) {}
+
+  // High performance indexes to ensure instant <10ms queries across 40k+ messages
+  try {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_messages_chat_jid ON messages(chat_jid);
+      CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
+      CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, timestamp DESC);
+      CREATE INDEX IF NOT EXISTS idx_chats_last_message_time ON chats(last_message_time);
+      CREATE INDEX IF NOT EXISTS idx_contacts_phone ON contacts(phone);
+      CREATE INDEX IF NOT EXISTS idx_contacts_lid ON contacts(lid);
+    `);
+  } catch (e) {}
+
+  // Avatar cache version (bumped whenever the cached DP for a chat changes)
+  try { database.exec('ALTER TABLE chats ADD COLUMN avatar_ver INTEGER DEFAULT 0;'); } catch (e) {}
+
+  // Repair rows written before JIDs were normalized (e.g. "91XXX@s.whatsapp.net@s.whatsapp.net")
+  try {
+    database.exec(`
+      UPDATE contacts SET phone = REPLACE(phone, '@s.whatsapp.net', '') WHERE phone LIKE '%@%';
+      UPDATE contacts SET lid = REPLACE(lid, '@lid', '') WHERE lid LIKE '%@lid';
+      UPDATE OR IGNORE chats SET jid = REPLACE(jid, '@s.whatsapp.net@s.whatsapp.net', '@s.whatsapp.net') WHERE jid LIKE '%@s.whatsapp.net@s.whatsapp.net';
+      UPDATE OR IGNORE contacts SET jid = REPLACE(jid, '@s.whatsapp.net@s.whatsapp.net', '@s.whatsapp.net') WHERE jid LIKE '%@s.whatsapp.net@s.whatsapp.net';
+      DELETE FROM contacts WHERE jid LIKE '%@s.whatsapp.net@s.whatsapp.net';
+    `);
+  } catch (e) {
+    console.error('[DB] contact row cleanup error:', e);
+  }
+}
 
 // Contact & Name Resolution Helpers
 function normalizeJid(jid) {
   if (!jid) return jid;
   return String(jid)
     .trim()
+    .replace(/:\d+(@(?:s\.whatsapp\.net|lid))/, '$1')
     .replace(/(@s\.whatsapp\.net)+$/, '@s.whatsapp.net')
     .replace(/(@lid)+$/, '@lid')
     .replace(/(@g\.us)+$/, '@g.us');
@@ -198,7 +311,7 @@ function normalizeJid(jid) {
 
 function normalizePhone(value) {
   if (!value) return null;
-  const local = String(value).trim().split('@')[0].replace(/[^0-9]/g, '');
+  const local = String(value).trim().split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
   return local || null;
 }
 
@@ -206,28 +319,17 @@ function normalizeLid(value) {
   return normalizePhone(value);
 }
 
-// Repair rows written before JIDs were normalized (e.g. "91XXX@s.whatsapp.net@s.whatsapp.net")
-try {
-  db.exec(`
-    UPDATE contacts SET phone = REPLACE(phone, '@s.whatsapp.net', '') WHERE phone LIKE '%@%';
-    UPDATE contacts SET lid = REPLACE(lid, '@lid', '') WHERE lid LIKE '%@lid';
-    UPDATE OR IGNORE chats SET jid = REPLACE(jid, '@s.whatsapp.net@s.whatsapp.net', '@s.whatsapp.net') WHERE jid LIKE '%@s.whatsapp.net@s.whatsapp.net';
-    UPDATE OR IGNORE contacts SET jid = REPLACE(jid, '@s.whatsapp.net@s.whatsapp.net', '@s.whatsapp.net') WHERE jid LIKE '%@s.whatsapp.net@s.whatsapp.net';
-    DELETE FROM contacts WHERE jid LIKE '%@s.whatsapp.net@s.whatsapp.net';
-  `);
-} catch (e) {
-  console.error('[DB] contact row cleanup error:', e);
-}
-
 const lidToPhoneCache = new Map();
 
 function resolveLidToPhone(jid) {
   if (!jid) return jid;
-  if (!jid.endsWith('@lid')) return jid;
-  const lid = normalizeLid(jid);
-  if (lidToPhoneCache.has(lid)) {
-    const cached = lidToPhoneCache.get(lid);
-    return cached ? `${cached}@s.whatsapp.net` : jid;
+  const normJid = normalizeJid(jid);
+  if (!normJid.endsWith('@lid')) return normJid;
+  const lid = normalizeLid(normJid);
+  if (!lid) return normJid;
+  const cached = lidToPhoneCache.get(lid);
+  if (cached) {
+    return `${cached}@s.whatsapp.net`;
   }
 
   const authDir = path.join(__dirname, '..', 'baileys_auth_info');
@@ -244,16 +346,16 @@ function resolveLidToPhone(jid) {
 
   try {
     const row = db
-      .prepare('SELECT phone FROM contacts WHERE (lid = ? OR jid = ?) AND phone IS NOT NULL LIMIT 1')
+      .prepare("SELECT phone FROM contacts WHERE (lid = ? OR jid = ?) AND phone IS NOT NULL AND trim(phone) != '' LIMIT 1")
       .get(lid, `${lid}@lid`);
-    if (row?.phone) {
-      lidToPhoneCache.set(lid, row.phone);
-      return `${row.phone}@s.whatsapp.net`;
+    const cleanPhone = normalizePhone(row?.phone);
+    if (cleanPhone) {
+      lidToPhoneCache.set(lid, cleanPhone);
+      return `${cleanPhone}@s.whatsapp.net`;
     }
   } catch (e) {}
 
-  lidToPhoneCache.set(lid, null);
-  return jid;
+  return normJid;
 }
 
 function formatPhoneNumber(num) {
@@ -275,16 +377,16 @@ function getOwnerInfo() {
   if (fs.existsSync(credsFile)) {
     try {
       const creds = JSON.parse(fs.readFileSync(credsFile, 'utf8'));
-      if (creds && creds.me) {
+      if (creds && creds.me && (creds.registered || creds.account)) {
         return {
-          name: creds.me.name || 'Naveen Kumar',
-          phone: creds.me.id ? creds.me.id.split(':')[0].split('@')[0] : '918863943053',
-          lid: creds.me.lid ? creds.me.lid.split(':')[0].split('@')[0] : '24193718611969'
+          name: creds.me.name || '',
+          phone: creds.me.id ? creds.me.id.split(':')[0].split('@')[0] : '',
+          lid: creds.me.lid ? creds.me.lid.split(':')[0].split('@')[0] : ''
         };
       }
     } catch (e) {}
   }
-  return { name: 'Naveen Kumar', phone: '918863943053', lid: '24193718611969' };
+  return { name: '', phone: '', lid: '' };
 }
 
 function messageMentionsOwner(text, owner) {
@@ -320,6 +422,7 @@ function messageMentionsOwner(text, owner) {
 
 // Sync all reverse LID mapping files into contacts table
 function syncLidMappings() {
+  if (!db) return;
   const authDir = path.join(__dirname, '..', 'baileys_auth_info');
   if (fs.existsSync(authDir)) {
     try {
@@ -351,7 +454,108 @@ function syncLidMappings() {
     }
   }
 }
-syncLidMappings();
+
+function activateTenant({ waKey, phone, lid, name } = {}) {
+  purgeExpiredTenants();
+  const canonicalKey = String(waKey || phone || lid || '').replace(/\D/g, '') || String(waKey || '').trim();
+  if (!canonicalKey) return null;
+
+  const accounts = readAccountsRegistry();
+  let account = accounts.find(a => a.waKey === canonicalKey || (phone && a.phone === String(phone).replace(/\D/g, '')));
+  const now = Date.now();
+  const cleanPhone = String(phone || canonicalKey).replace(/\D/g, '');
+  const cleanLid = String(lid || '').replace(/\D/g, '');
+
+  if (account) {
+    account.waKey = canonicalKey;
+    if (cleanPhone) account.phone = cleanPhone;
+    if (cleanLid) account.lid = cleanLid;
+    if (name && name.trim()) account.name = name.trim();
+    account.lastActiveAt = now;
+    account.loggedOutAt = null;
+  } else {
+    account = {
+      userId: `wpf_${crypto.randomBytes(4).toString('hex')}`,
+      waKey: canonicalKey,
+      phone: cleanPhone,
+      lid: cleanLid,
+      name: (name && name.trim()) || '',
+      createdAt: now,
+      lastActiveAt: now,
+      loggedOutAt: null
+    };
+    accounts.push(account);
+  }
+  writeAccountsRegistry(accounts);
+
+  if (activeAccount?.userId === account.userId && db) {
+    activeAccount = account;
+    return account;
+  }
+
+  if (db) {
+    try { db.close(); } catch (e) {}
+    db = null;
+  }
+  lidToPhoneCache.clear();
+
+  const tenantDir = path.join(tenantsRoot, account.userId);
+  fs.mkdirSync(tenantDir, { recursive: true });
+  fs.mkdirSync(path.join(tenantDir, 'media'), { recursive: true });
+  fs.mkdirSync(path.join(tenantDir, 'avatars'), { recursive: true });
+
+  const database = new DatabaseSync(path.join(tenantDir, 'whatsapp.db'));
+  initTenantDatabase(database);
+  db = database;
+  activeAccount = account;
+  activeTenantDir = tenantDir;
+  syncLidMappings();
+  console.log(`[DB] Activated isolated tenant ${account.userId} for WhatsApp ${canonicalKey}`);
+  return account;
+}
+
+function deactivateTenant({ deleteData = false } = {}) {
+  if (db) {
+    try { db.close(); } catch (e) {}
+    db = null;
+  }
+  lidToPhoneCache.clear();
+
+  const prev = activeAccount;
+  const prevDir = activeTenantDir;
+  activeAccount = null;
+  activeTenantDir = null;
+
+  if (prev?.userId) {
+    const accounts = readAccountsRegistry();
+    if (deleteData) {
+      writeAccountsRegistry(accounts.filter(a => a.userId !== prev.userId));
+      if (prevDir) {
+        try { fs.rmSync(prevDir, { recursive: true, force: true }); } catch (e) {}
+      }
+      console.log(`[DB] Deleted tenant data for ${prev.userId}`);
+    } else {
+      const target = accounts.find(a => a.userId === prev.userId);
+      if (target) {
+        target.loggedOutAt = Date.now();
+        writeAccountsRegistry(accounts);
+      }
+      console.log(`[DB] Deactivated tenant ${prev.userId} (retained for 7 days)`);
+    }
+  }
+}
+
+// Startup: purge expired logged-out tenants (>7 days) and auto-activate if a saved session exists
+purgeExpiredTenants();
+const startupOwner = getOwnerInfo();
+if (startupOwner.phone || startupOwner.lid) {
+  activateTenant({
+    waKey: startupOwner.phone || startupOwner.lid,
+    phone: startupOwner.phone,
+    lid: startupOwner.lid,
+    name: startupOwner.name
+  });
+}
 
 function resolveMention(rawId) {
   if (!rawId) return rawId;
@@ -377,7 +581,7 @@ function resolveMention(rawId) {
     );
     if (contact) {
       if (contact.name && contact.name.trim()) return contact.name.trim();
-      if (contact.notify && contact.notify.trim()) return contact.notify.trim();
+      if (contact.notify && contact.notify.trim()) return formatUnsavedPushName(contact.notify);
       if (contact.phone) return formatPhoneNumber(contact.phone);
     }
   } catch (e) {}
@@ -389,7 +593,7 @@ function resolveMention(rawId) {
     try {
       const contactByPhone = db.prepare('SELECT * FROM contacts WHERE phone = ? OR jid = ?').get(phone, `${phone}@s.whatsapp.net`);
       if (contactByPhone?.name && contactByPhone.name.trim()) return contactByPhone.name.trim();
-      if (contactByPhone?.notify && contactByPhone.notify.trim()) return contactByPhone.notify.trim();
+      if (contactByPhone?.notify && contactByPhone.notify.trim()) return formatUnsavedPushName(contactByPhone.notify);
     } catch (e) {}
     return formatPhoneNumber(phone);
   }
@@ -400,6 +604,114 @@ function resolveMention(rawId) {
   }
 
   return rawId;
+}
+
+function parseJsonArray(val) {
+  if (Array.isArray(val)) return val;
+  if (!val || typeof val !== 'string') return [];
+  try {
+    const parsed = JSON.parse(val);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function expandMentionTargetTerms(target) {
+  const names = new Set();
+  const ids = new Set();
+  if (!target) return { names: [], ids: [] };
+
+  const rawName = String(target.name || '').replace(/^~\s*/, '').trim();
+  if (rawName && !/^\d+$/.test(rawName)) {
+    names.add(rawName.toLowerCase());
+    const firstWord = rawName.split(/\s+/)[0];
+    if (firstWord && firstWord.length >= 3) {
+      names.add(firstWord.toLowerCase());
+    }
+  }
+
+  const addDigits = (val) => {
+    const d = normalizePhone(val);
+    if (!d) return;
+    ids.add(d);
+    if (d.length >= 10) ids.add(d.slice(-10));
+  };
+
+  addDigits(target.phone);
+  addDigits(target.lid);
+  if (target.jid) {
+    addDigits(target.jid);
+    if (db) {
+      try {
+        const { candidates, phone, lid } = contactCandidates(target.jid);
+        addDigits(phone);
+        addDigits(lid);
+        for (const cJid of candidates || []) {
+          addDigits(cJid);
+        }
+      } catch (e) {}
+    }
+  }
+  if (db && target.phone) {
+    const cleanP = normalizePhone(target.phone);
+    if (cleanP) {
+      try {
+        const last10 = cleanP.length >= 10 ? cleanP.slice(-10) : cleanP;
+        const rows = db.prepare("SELECT jid, lid, phone, name FROM contacts WHERE phone = ? OR phone LIKE ? OR jid = ?").all(cleanP, `%${last10}`, `${cleanP}@s.whatsapp.net`);
+        for (const r of rows) {
+          addDigits(r.phone);
+          addDigits(r.lid);
+          addDigits(r.jid);
+          if (r.name && hasRealLetters(r.name)) {
+            names.add(r.name.trim().toLowerCase());
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  return { names: [...names], ids: [...ids] };
+}
+
+function messageMentionsTargets(text, targets, mentionedJids = []) {
+  if (!text && (!mentionedJids || !mentionedJids.length)) return false;
+  const list = parseJsonArray(targets);
+  if (!list.length) return false;
+  const lower = String(text || '').toLowerCase();
+  const mentionedDigits = (mentionedJids || []).map(j => normalizePhone(j)).filter(Boolean);
+
+  for (const t of list) {
+    const { names, ids } = expandMentionTargetTerms(t);
+    for (const n of names) {
+      if (lower.includes(`@${n}`)) return true;
+    }
+    for (const id of ids) {
+      if (lower.includes(`@${id}`) || lower.includes(id)) return true;
+      for (const md of mentionedDigits) {
+        if (md === id || (md.length >= 10 && id.length >= 10 && md.slice(-10) === id.slice(-10))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function messageMentionsGroupAdmin(chatJid, text, mentionedJids = []) {
+  if (!db || !chatJid || !chatJid.endsWith('@g.us')) return false;
+  try {
+    const admins = db.prepare('SELECT participant_jid, phone, lid FROM group_admins WHERE group_jid = ?').all(chatJid);
+    if (!admins.length) return false;
+    const targets = admins.map(a => ({
+      jid: a.participant_jid,
+      phone: a.phone,
+      lid: a.lid
+    }));
+    return messageMentionsTargets(text, targets, mentionedJids);
+  } catch (e) {
+    return false;
+  }
 }
 
 function buildRuleMatchQuery(rule) {
@@ -450,6 +762,46 @@ function buildRuleMatchQuery(rule) {
       mClauses.push(`(${ownerTerms.join(' OR ')})`);
     } else if (mentionType === 'anyone') {
       mClauses.push("m.text LIKE '%@%'");
+    } else if (mentionType === 'group_admin') {
+      mClauses.push(`(
+        m.chat_jid LIKE '%@g.us'
+        AND EXISTS (
+          SELECT 1 FROM group_admins ga
+          LEFT JOIN contacts c_adm ON (
+            (ga.lid IS NOT NULL AND ga.lid != '' AND c_adm.lid = ga.lid)
+            OR (ga.phone IS NOT NULL AND ga.phone != '' AND c_adm.phone = ga.phone)
+            OR c_adm.jid = ga.participant_jid
+          )
+          WHERE ga.group_jid = m.chat_jid
+            AND (
+              (ga.lid IS NOT NULL AND ga.lid != '' AND m.text LIKE '%@' || ga.lid || '%')
+              OR (ga.phone IS NOT NULL AND ga.phone != '' AND (
+                m.text LIKE '%@' || ga.phone || '%'
+                OR (LENGTH(ga.phone) >= 10 AND m.text LIKE '%@%' || SUBSTR(ga.phone, -10) || '%')
+              ))
+              OR (c_adm.name IS NOT NULL AND TRIM(c_adm.name) != '' AND LOWER(m.text) LIKE '%@' || LOWER(TRIM(c_adm.name)) || '%')
+            )
+        )
+      )`);
+    } else if (mentionType === 'custom') {
+      const targets = parseJsonArray(rule.mention_targets);
+      const customTerms = [];
+      for (const t of targets) {
+        const { names, ids } = expandMentionTargetTerms(t);
+        for (const n of names) {
+          params.push(`%@${n}%`);
+          customTerms.push('LOWER(m.text) LIKE ?');
+        }
+        for (const id of ids) {
+          params.push(`%${id}%`);
+          customTerms.push('m.text LIKE ?');
+        }
+      }
+      if (customTerms.length > 0) {
+        mClauses.push(`(${customTerms.join(' OR ')})`);
+      } else {
+        mClauses.push('1=0');
+      }
     }
     if (mClauses.length > 0) {
       mentionClause = mClauses.join(' OR ');
@@ -466,15 +818,22 @@ function buildRuleMatchQuery(rule) {
     return { sql: '1=0', params: [] };
   }
   
-  // 3. Condition / scope
-  const cond = rule.condition || 'All chats';
-  if (cond === 'Direct chats only') {
-    whereClauses.push("(m.chat_jid NOT LIKE '%@g.us' AND m.chat_jid != 'status@broadcast')");
-  } else if (cond === 'Group chats only') {
-    whereClauses.push("m.chat_jid LIKE '%@g.us'");
-  } else if (cond !== 'All chats' && cond.includes('@')) {
-    whereClauses.push("m.chat_jid = ?");
-    params.push(cond);
+  // 3. Target chats / condition / scope
+  const targetChats = parseJsonArray(rule.target_chats);
+  if (targetChats.length > 0) {
+    const placeholders = targetChats.map(() => '?').join(',');
+    whereClauses.push(`m.chat_jid IN (${placeholders})`);
+    params.push(...targetChats);
+  } else {
+    const cond = rule.condition || 'All chats';
+    if (cond === 'Direct chats only' || cond === 'Chat is not a group') {
+      whereClauses.push("(m.chat_jid NOT LIKE '%@g.us' AND m.chat_jid != 'status@broadcast')");
+    } else if (cond === 'Group chats only' || cond === 'Chat is a group') {
+      whereClauses.push("m.chat_jid LIKE '%@g.us'");
+    } else if (cond !== 'All chats' && cond !== 'Selected chats' && cond.includes('@')) {
+      whereClauses.push("m.chat_jid = ?");
+      params.push(cond);
+    }
   }
   
   return { sql: whereClauses.join(' AND '), params };
@@ -498,25 +857,36 @@ function contactCandidates(jid) {
       if (row?.lid) lid = normalizeLid(row.lid);
     } catch (e) {}
   }
+  let extraPhone = phone;
+  if (!extraPhone && lid) {
+    try {
+      const row = db.prepare("SELECT phone FROM contacts WHERE lid = ? AND phone IS NOT NULL AND trim(phone) <> '' LIMIT 1").get(lid);
+      if (row?.phone) {
+        extraPhone = normalizePhone(row.phone);
+        if (extraPhone) candidates.add(`${extraPhone}@s.whatsapp.net`);
+      }
+    } catch (e) {}
+  }
   if (lid) candidates.add(`${lid}@lid`);
 
-  return { candidates: [...candidates], phone, lid };
+  return { candidates: [...candidates], phone: extraPhone, lid };
 }
 
 function lookupContact(jid) {
   const { candidates, phone, lid } = contactCandidates(jid);
   if (candidates.length === 0 && !phone && !lid) return null;
   const placeholders = candidates.map(() => '?').join(',') || 'NULL';
+  const last10 = phone && phone.length >= 10 ? `%${phone.slice(-10)}` : null;
   try {
     return db
       .prepare(
         `SELECT name, notify FROM contacts
-         WHERE jid IN (${placeholders}) OR phone = ? OR lid = ?
+         WHERE jid IN (${placeholders}) OR phone = ? OR lid = ?${last10 ? ' OR (phone IS NOT NULL AND phone LIKE ?)' : ''}
          ORDER BY (name IS NOT NULL AND trim(name) <> '') DESC,
                   (notify IS NOT NULL AND trim(notify) <> '') DESC
          LIMIT 1`
       )
-      .get(...candidates, phone, lid);
+      .get(...candidates, phone, lid, ...(last10 ? [last10] : []));
   } catch (e) {
     return null;
   }
@@ -524,6 +894,29 @@ function lookupContact(jid) {
 
 function hasRealLetters(str) {
   return Boolean(str && /[a-zA-Z\u0900-\u097F]/.test(str));
+}
+
+const SYSTEM_DISPLAY_LABELS = new Set([
+  'group chat',
+  'whatsapp user',
+  'group member',
+  'whatsapp',
+  'whatsapp channel',
+  'whatsapp status',
+  'broadcast list',
+  'unknown',
+  'me (you)',
+  'me (admin)',
+  'me',
+  'you'
+]);
+
+function formatUnsavedPushName(val) {
+  if (!val) return '';
+  const trimmed = String(val).trim();
+  if (!trimmed) return '';
+  if (SYSTEM_DISPLAY_LABELS.has(trimmed.toLowerCase())) return trimmed;
+  return trimmed.startsWith('~') ? trimmed : `~${trimmed}`;
 }
 
 // Stored text carries "@<lid>" (or "@<phone>") mentions; every surface that previews
@@ -558,17 +951,21 @@ function createFastResolver() {
   const allGroupChats = db.prepare("SELECT jid, name FROM chats WHERE jid LIKE '%@g.us' AND name IS NOT NULL AND TRIM(name) != '' AND name != 'Group Chat'").all();
   const byJid = new Map();
   const byPhone = new Map();
+  const byPhone10 = new Map();
   const byLid = new Map();
   const chatByPhone = new Map();
   const chatByLid = new Map();
   const groupNameByJid = new Map();
-  const lidPhoneMap = new Map(lidToPhoneCache);
+  const lidPhoneMap = new Map();
+  for (const [k, v] of lidToPhoneCache.entries()) {
+    if (k && v) lidPhoneMap.set(k, v);
+  }
   const owner = getOwnerInfo();
   const ownerDigits = (owner.phone || '').replace(/\D/g, '');
   const ownerLidDigits = String(owner.lid || '').replace(/\D/g, '');
 
   for (const gc of allGroupChats) {
-    if (gc.jid && gc.name) groupNameByJid.set(gc.jid, gc.name.trim());
+    if (gc.jid && gc.name && !/^\d+$/.test(gc.name.trim())) groupNameByJid.set(gc.jid, gc.name.trim());
   }
 
   for (const dc of allDirectChats) {
@@ -598,25 +995,41 @@ function createFastResolver() {
   };
 
   for (const c of allContacts) {
-    if (c.jid) byJid.set(c.jid, c);
-    if (c.lid && c.phone && !lidPhoneMap.get(c.lid)) {
-      lidPhoneMap.set(c.lid, c.phone);
+    const normContactJid = normalizeJid(c.jid);
+    const cPhone = normalizePhone(c.phone) || (normContactJid?.endsWith('@s.whatsapp.net') ? normalizePhone(normContactJid) : null);
+    const cLid = normalizeLid(c.lid) || (normContactJid?.endsWith('@lid') ? normalizeLid(normContactJid) : null);
+    if (normContactJid) {
+      const prevJ = byJid.get(normContactJid);
+      if (!prevJ || (!hasRealLetters(prevJ.name) && hasRealLetters(c.name)) || (!prevJ.name && c.name)) {
+        byJid.set(normContactJid, c);
+      }
     }
-    const existingP = c.phone ? byPhone.get(c.phone) : null;
-    if (c.phone && (!existingP || (!hasRealLetters(existingP.name) && hasRealLetters(c.name)) || (!existingP.name && c.name))) {
-      byPhone.set(c.phone, c);
+    if (cLid && cPhone && !lidPhoneMap.get(cLid)) {
+      lidPhoneMap.set(cLid, cPhone);
     }
-    const existingL = c.lid ? byLid.get(c.lid) : null;
-    if (c.lid && (!existingL || (!hasRealLetters(existingL.name) && hasRealLetters(c.name)) || (!existingL.name && c.name))) {
-      byLid.set(c.lid, c);
+    const existingP = cPhone ? byPhone.get(cPhone) : null;
+    if (cPhone && (!existingP || (!hasRealLetters(existingP.name) && hasRealLetters(c.name)) || (!existingP.name && c.name))) {
+      byPhone.set(cPhone, c);
+    }
+    if (cPhone && cPhone.length >= 10) {
+      const p10 = cPhone.slice(-10);
+      const existingP10 = byPhone10.get(p10);
+      if (!existingP10 || (!hasRealLetters(existingP10.name) && hasRealLetters(c.name)) || (!existingP10.name && c.name)) {
+        byPhone10.set(p10, c);
+      }
+    }
+    const existingL = cLid ? byLid.get(cLid) : null;
+    if (cLid && (!existingL || (!hasRealLetters(existingL.name) && hasRealLetters(c.name)) || (!existingL.name && c.name))) {
+      byLid.set(cLid, c);
     }
   }
 
   const fastResolveLid = (jid) => {
-    if (!jid || !jid.endsWith('@lid')) return jid;
-    const lid = normalizeLid(jid);
+    const norm = normalizeJid(jid);
+    if (!norm || !norm.endsWith('@lid')) return norm;
+    const lid = normalizeLid(norm);
     const phone = lidPhoneMap.get(lid);
-    return phone ? `${phone}@s.whatsapp.net` : jid;
+    return phone ? `${phone}@s.whatsapp.net` : norm;
   };
 
   const fastLookup = (jid) => {
@@ -624,22 +1037,78 @@ function createFastResolver() {
     const norm = normalizeJid(jid);
     const resolved = fastResolveLid(norm);
     const phone = norm.endsWith('@s.whatsapp.net') ? normalizePhone(norm) : normalizePhone(resolved);
-    const lid = norm.endsWith('@lid') ? normalizeLid(norm) : (byJid.get(norm)?.lid || (phone ? byPhone.get(phone)?.lid : null));
-    return byJid.get(norm)
-      || (resolved !== norm ? byJid.get(resolved) : null)
-      || (phone ? byPhone.get(phone) : null)
-      || (lid ? byLid.get(lid) : null)
-      || null;
+    const direct = byJid.get(norm);
+    const lid = norm.endsWith('@lid')
+      ? normalizeLid(norm)
+      : (normalizeLid(direct?.lid) || (phone ? normalizeLid(byPhone.get(phone)?.lid) : null));
+    const resolvedPhone =
+      phone ||
+      (direct?.phone ? normalizePhone(direct.phone) : null) ||
+      (lid && byLid.get(lid)?.phone ? normalizePhone(byLid.get(lid).phone) : null) ||
+      (lid ? lidPhoneMap.get(lid) : null);
+    const candidates = [
+      direct,
+      resolved !== norm ? byJid.get(resolved) : null,
+      resolvedPhone ? byJid.get(`${resolvedPhone}@s.whatsapp.net`) : null,
+      resolvedPhone ? byPhone.get(resolvedPhone) : null,
+      resolvedPhone && resolvedPhone.length >= 10 ? byPhone10.get(resolvedPhone.slice(-10)) : null,
+      lid ? byLid.get(lid) : null
+    ].filter(Boolean);
+    if (!candidates.length) return null;
+
+    let bestName = null;
+    let bestNotify = null;
+    let bestPhone = resolvedPhone || null;
+    let bestLid = lid || null;
+    for (const c of candidates) {
+      if (!bestName && hasRealLetters(c.name)) bestName = c.name;
+      if (!bestNotify && hasRealLetters(c.notify)) bestNotify = c.notify;
+      if (!bestPhone && c.phone) bestPhone = c.phone;
+      if (!bestLid && c.lid) bestLid = c.lid;
+    }
+    if (!bestName) {
+      for (const c of candidates) {
+        if (c.name && c.name.trim() && !/^\d{14,}$/.test(c.name.trim())) {
+          bestName = c.name;
+          break;
+        }
+      }
+    }
+    if (!bestNotify) {
+      for (const c of candidates) {
+        if (c.notify && c.notify.trim() && !/^\d{14,}$/.test(c.notify.trim())) {
+          bestNotify = c.notify;
+          break;
+        }
+      }
+    }
+    return { name: bestName, notify: bestNotify, phone: bestPhone, lid: bestLid };
   };
 
   const fastDisplayName = (jid, rawName) => {
     if (!jid) return rawName || 'Unknown';
     if (jid === 'Me' || jid.includes('Me')) return 'Me (You)';
+    if (jid === '0@s.whatsapp.net' || jid === '0@c.us') return 'WhatsApp';
+    if (jid === 'status@broadcast') return 'WhatsApp Status';
+    if (jid.endsWith('@broadcast')) {
+      return (rawName && !rawName.includes('@') && hasRealLetters(rawName)) ? rawName.trim() : 'Broadcast List';
+    }
+    if (jid.endsWith('@newsletter')) {
+      return (rawName && rawName !== jid && !rawName.includes('@') && hasRealLetters(rawName)) ? rawName.trim() : 'WhatsApp Channel';
+    }
     if (jid.endsWith('@g.us')) {
-      if (rawName && rawName !== 'Group Chat' && rawName !== jid && !rawName.includes('@g.us') && rawName !== jid.split('@')[0]) {
-        return rawName;
+      const trimmedRaw = (rawName || '').trim();
+      if (
+        trimmedRaw &&
+        trimmedRaw !== 'Group Chat' &&
+        trimmedRaw !== jid &&
+        !trimmedRaw.includes('@g.us') &&
+        trimmedRaw !== jid.split('@')[0] &&
+        !/^\d+$/.test(trimmedRaw)
+      ) {
+        return trimmedRaw;
       }
-      return groupNameByJid.get(jid) || rawName || 'Group Chat';
+      return groupNameByJid.get(jid) || 'Group Chat';
     }
     // Self-chat ("Message yourself") shows the account's own name
     if (isOwnerJid(jid)) {
@@ -652,20 +1121,24 @@ function createFastResolver() {
     const contact = fastLookup(jid);
     if (contact) {
       if (hasRealLetters(contact.name)) return contact.name.trim();
-      if (hasRealLetters(contact.notify)) return contact.notify.trim();
+      if (hasRealLetters(contact.notify)) return formatUnsavedPushName(contact.notify);
     }
     if (rawName && rawName !== jid && !rawName.includes('@') && hasRealLetters(rawName)) {
-      return rawName.trim();
+      return formatUnsavedPushName(rawName);
     }
     if (contact) {
-      if (contact.name && contact.name.trim()) return contact.name.trim();
-      if (contact.notify && contact.notify.trim()) return contact.notify.trim();
+      if (contact.name && contact.name.trim() && !/^\d{14,}$/.test(contact.name.trim())) return contact.name.trim();
+      if (contact.notify && contact.notify.trim() && !/^\d{14,}$/.test(contact.notify.trim())) return formatUnsavedPushName(contact.notify);
     }
     if (phoneDigits && phoneDigits.length >= 10 && phoneDigits.length <= 15) {
       return formatPhoneNumber(phoneDigits);
     }
     if (isLid) return 'WhatsApp User';
-    return rawName || formatPhoneNumber(jid.split('@')[0]) || 'WhatsApp User';
+    const trimmedFallback = (rawName || '').trim();
+    if (trimmedFallback && !/^\d+$/.test(trimmedFallback) && !trimmedFallback.includes('@')) {
+      return formatUnsavedPushName(trimmedFallback);
+    }
+    return 'WhatsApp User';
   };
 
   const fastResolveMention = (rawId) => {
@@ -678,16 +1151,16 @@ function createFastResolver() {
     const contact = byJid.get(rawClean) || byJid.get(`${rawClean}@s.whatsapp.net`) || byPhone.get(rawClean) || byLid.get(rawClean);
     if (contact) {
       if (hasRealLetters(contact.name)) return contact.name.trim();
-      if (hasRealLetters(contact.notify)) return contact.notify.trim();
+      if (hasRealLetters(contact.notify)) return formatUnsavedPushName(contact.notify);
       if (contact.name && contact.name.trim()) return contact.name.trim();
-      if (contact.notify && contact.notify.trim()) return contact.notify.trim();
+      if (contact.notify && contact.notify.trim()) return formatUnsavedPushName(contact.notify);
       if (contact.phone) return formatPhoneNumber(contact.phone);
     }
     const phone = lidPhoneMap.get(rawClean);
     if (phone) {
       const byP = byPhone.get(phone) || byJid.get(`${phone}@s.whatsapp.net`);
       if (byP?.name && byP.name.trim()) return byP.name.trim();
-      if (byP?.notify && byP.notify.trim()) return byP.notify.trim();
+      if (byP?.notify && byP.notify.trim()) return formatUnsavedPushName(byP.notify);
       return formatPhoneNumber(phone);
     }
     if (rawClean.length >= 10 && rawClean.length <= 15) {
@@ -746,17 +1219,33 @@ function createFastResolver() {
 function getDisplayName(jid, rawName) {
   if (!jid) return rawName || 'Unknown';
   if (jid === 'Me' || jid.includes('Me')) return 'Me (You)';
+  if (jid === '0@s.whatsapp.net' || jid === '0@c.us') return 'WhatsApp';
+  if (jid === 'status@broadcast') return 'WhatsApp Status';
+  if (jid.endsWith('@broadcast')) {
+    return (rawName && !rawName.includes('@') && hasRealLetters(rawName)) ? rawName.trim() : 'Broadcast List';
+  }
+  if (jid.endsWith('@newsletter')) {
+    return (rawName && rawName !== jid && !rawName.includes('@') && hasRealLetters(rawName)) ? rawName.trim() : 'WhatsApp Channel';
+  }
 
   // 1. Group chat
   if (jid.endsWith('@g.us')) {
-    if (rawName && rawName !== 'Group Chat' && rawName !== jid && !rawName.includes('@g.us') && rawName !== jid.split('@')[0]) {
-      return rawName;
+    const trimmedRaw = (rawName || '').trim();
+    if (
+      trimmedRaw &&
+      trimmedRaw !== 'Group Chat' &&
+      trimmedRaw !== jid &&
+      !trimmedRaw.includes('@g.us') &&
+      trimmedRaw !== jid.split('@')[0] &&
+      !/^\d+$/.test(trimmedRaw)
+    ) {
+      return trimmedRaw;
     }
     try {
       const chatRow = db.prepare("SELECT name FROM chats WHERE jid = ? AND name IS NOT NULL AND TRIM(name) != '' AND name != 'Group Chat' LIMIT 1").get(jid);
-      if (chatRow?.name) return chatRow.name.trim();
+      if (chatRow?.name && !/^\d+$/.test(chatRow.name.trim())) return chatRow.name.trim();
     } catch (e) {}
-    return rawName || 'Group Chat';
+    return 'Group Chat';
   }
 
   const isLid = jid.endsWith('@lid');
@@ -767,17 +1256,17 @@ function getDisplayName(jid, rawName) {
   const contact = lookupContact(jid);
   if (contact) {
     if (hasRealLetters(contact.name)) return contact.name.trim();
-    if (hasRealLetters(contact.notify)) return contact.notify.trim();
+    if (hasRealLetters(contact.notify)) return formatUnsavedPushName(contact.notify);
   }
 
-  // 3. If rawName is a valid person/business name with letters
+  // 3. If rawName is a valid person/business name with letters (unsaved push name)
   if (rawName && rawName !== jid && !rawName.includes('@') && hasRealLetters(rawName)) {
-    return rawName.trim();
+    return formatUnsavedPushName(rawName);
   }
 
   if (contact) {
-    if (contact.name && contact.name.trim()) return contact.name.trim();
-    if (contact.notify && contact.notify.trim()) return contact.notify.trim();
+    if (contact.name && contact.name.trim() && !/^\d{14,}$/.test(contact.name.trim())) return contact.name.trim();
+    if (contact.notify && contact.notify.trim() && !/^\d{14,}$/.test(contact.notify.trim())) return formatUnsavedPushName(contact.notify);
   }
 
   // 4. If we have a real phone number, format it nicely (+91 79037 69673)
@@ -785,11 +1274,14 @@ function getDisplayName(jid, rawName) {
     return formatPhoneNumber(phoneDigits);
   }
 
-  // 5. Never render an unresolved LID as a phone number — it looks like a real number
+  // 5. Never render an unresolved LID or raw numeric ID as a phone number
   if (isLid) return 'WhatsApp User';
 
-  // 6. Generic fallback
-  return rawName || formatPhoneNumber(jid.split('@')[0]) || 'WhatsApp User';
+  const trimmedFallback = (rawName || '').trim();
+  if (trimmedFallback && !/^\d+$/.test(trimmedFallback) && !trimmedFallback.includes('@')) {
+    return formatUnsavedPushName(trimmedFallback);
+  }
+  return 'WhatsApp User';
 }
 
 // Placeholder names must never overwrite a real subject/contact name on sync
@@ -862,17 +1354,19 @@ try {
   try { db.exec('ROLLBACK;'); } catch (err) {}
 }
 
-function propagateContactName(jid, name) {
+function propagateContactName(jid, name, isSaved = false) {
   if (!jid || !name || !String(name).trim()) return;
-  const resolvedName = String(name).trim();
+  const resolvedName = isSaved ? String(name).trim() : formatUnsavedPushName(name);
+  if (!resolvedName) return;
   const { candidates } = contactCandidates(jid);
   if (candidates.length === 0) return;
   const placeholders = candidates.map(() => '?').join(',');
+  const replaceUnsavedClause = isSaved ? " OR name LIKE '~%'" : '';
   try {
     db.prepare(`
       UPDATE chats SET name = ?, updated_at = ?
       WHERE jid IN (${placeholders})
-        AND (name IS NULL OR trim(name) = '' OR name GLOB '[0-9]*' OR name GLOB '+*' OR name LIKE '%@%' OR name = 'WhatsApp User')
+        AND (name IS NULL OR trim(name) = '' OR name GLOB '[0-9]*' OR name GLOB '+*' OR name LIKE '%@%' OR name = 'WhatsApp User'${replaceUnsavedClause})
     `).run(resolvedName, Date.now(), ...candidates);
   } catch (e) {
     console.error('[DB] propagateContactName error:', e);
@@ -911,6 +1405,32 @@ function unwrapMessageContent(message) {
     break;
   }
   return content || message || {};
+}
+
+// Detect WhatsApp MESSAGE_EDIT protocol messages before unwrapping into the edited body,
+// returning the original target message ID and the replacement content.
+function extractEditedMessageInfo(message) {
+  let content = message;
+  for (let depth = 0; depth < 8 && content; depth++) {
+    if (content.protocolMessage) {
+      const pm = content.protocolMessage;
+      if (pm.editedMessage && pm.key?.id) {
+        return {
+          targetMessageId: pm.key.id,
+          editedContent: pm.editedMessage,
+          editedAt: pm.timestampMs ? Number(pm.timestampMs) : null
+        };
+      }
+      return null;
+    }
+    const key = MESSAGE_WRAPPER_KEYS.find(k => content[k] && content[k].message);
+    if (key) {
+      content = content[key].message;
+      continue;
+    }
+    break;
+  }
+  return null;
 }
 
 function defaultFilenameFromMime(mimetype, fallbackBase, fallbackExt) {
@@ -1035,16 +1555,98 @@ function isContentlessMessage(content) {
   ].includes(k));
 }
 
+function mapWaStatus(waStatus, fromMe) {
+  if (!fromMe) return 'received';
+  if (waStatus === 'read' || waStatus === 'played' || waStatus === 4 || waStatus === 5) return 'read';
+  if (waStatus === 'delivered' || waStatus === 3) return 'delivered';
+  if (waStatus === 'error' || waStatus === 0) return 'error';
+  return 'sent';
+}
+
 module.exports = {
-  db,
+  get db() { return db; },
+  TENANT_RETENTION_MS,
+  mapWaStatus,
+  activateTenant,
+  deactivateTenant,
+  purgeExpiredTenants,
+  getActiveAccount: () => activeAccount,
+  getTenantMediaDir: () => (activeTenantDir ? path.join(activeTenantDir, 'media') : null),
+  getTenantAvatarDir: () => (activeTenantDir ? path.join(activeTenantDir, 'avatars') : null),
   extractMessageMedia,
+  extractEditedMessageInfo,
   isContentlessMessage,
+  syncLidMappings,
   resolveLidToPhone,
   formatPhoneNumber,
   getDisplayName,
   resolveMention,
   getOwnerInfo,
   messageMentionsOwner,
+  messageMentionsTargets,
+  messageMentionsGroupAdmin,
+  saveGroupAdmins: (groupJid, participants) => {
+    if (!db || !groupJid || !Array.isArray(participants)) return;
+    try {
+      const normGroup = normalizeJid(groupJid);
+      const now = Date.now();
+      const admins = participants.filter(p => p && p.id && (p.admin === 'admin' || p.admin === 'superadmin'));
+      db.exec('BEGIN TRANSACTION;');
+      db.prepare('DELETE FROM group_admins WHERE group_jid = ?').run(normGroup);
+      const stmt = db.prepare(`
+        INSERT OR REPLACE INTO group_admins (group_jid, participant_jid, phone, lid, role, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const p of admins) {
+        const pJid = normalizeJid(p.id);
+        let phone = normalizePhone(p.phoneNumber) || (pJid.endsWith('@s.whatsapp.net') ? normalizePhone(pJid) : null);
+        const lid = normalizeLid(p.lid) || (pJid.endsWith('@lid') ? normalizeLid(pJid) : null);
+        if (!phone && lid) {
+          const resolved = resolveLidToPhone(`${lid}@lid`);
+          if (resolved && resolved.endsWith('@s.whatsapp.net')) {
+            phone = normalizePhone(resolved);
+          }
+        }
+        stmt.run(normGroup, pJid, phone || null, lid || null, p.admin || 'admin', now);
+      }
+      db.exec('COMMIT;');
+    } catch (e) {
+      try { db.exec('ROLLBACK;'); } catch (err) {}
+      console.error('[DB] saveGroupAdmins error:', e);
+    }
+  },
+  getGroupAdmins: (groupJid) => {
+    if (!db || !groupJid) return [];
+    try {
+      return db.prepare('SELECT group_jid, participant_jid, phone, lid, role FROM group_admins WHERE group_jid = ?').all(normalizeJid(groupJid));
+    } catch (e) {
+      return [];
+    }
+  },
+  getAllGroupAdminsMap: () => {
+    if (!db) return {};
+    try {
+      const rows = db.prepare('SELECT group_jid, participant_jid, phone, lid, role FROM group_admins').all();
+      const { fastDisplayName } = createFastResolver();
+      const map = {};
+      for (const r of rows) {
+        if (!map[r.group_jid]) map[r.group_jid] = [];
+        const resolvedName = fastDisplayName(r.participant_jid, null);
+        map[r.group_jid].push({
+          participant_jid: r.participant_jid,
+          phone: r.phone || null,
+          lid: r.lid || null,
+          role: r.role || 'admin',
+          name: (resolvedName && resolvedName !== 'WhatsApp User' && !resolvedName.startsWith('+'))
+            ? resolvedName.replace(/^~\s*/, '')
+            : null
+        });
+      }
+      return map;
+    } catch (e) {
+      return {};
+    }
+  },
   getSetting: (key, defaultValue = null) => {
     try {
       const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
@@ -1095,6 +1697,9 @@ module.exports = {
       db.prepare("DELETE FROM settings WHERE key = 'chat_scope'").run();
     } catch (e) {}
   },
+  clearAccountData: () => {
+    deactivateTenant({ deleteData: true });
+  },
   isJidAllowedByScope: (jid, scope) => {
     if (!jid) return false;
     const activeScope = scope || module.exports.getChatScope();
@@ -1119,6 +1724,7 @@ module.exports = {
     }
   },
   getChats: () => {
+    if (!db) return [];
     const scope = module.exports.getChatScope();
     let whereClause = '';
     if (scope === 'groups') {
@@ -1128,13 +1734,24 @@ module.exports = {
     }
     const rows = db.prepare(`
       SELECT c.*, COALESCE(mc.cnt, 0) as msg_count,
-             MAX(COALESCE(mc.max_ts, 0), COALESCE(c.last_message_time, 0)) as effective_last_time
+             MAX(COALESCE(mc.max_ts, 0), COALESCE(c.last_message_time, 0)) as effective_last_time,
+             lm.from_me as last_from_me,
+             lm.status as last_status
       FROM chats c
       LEFT JOIN (
         SELECT chat_jid, COUNT(*) as cnt, MAX(timestamp) as max_ts
         FROM messages
         GROUP BY chat_jid
       ) mc ON mc.chat_jid = c.jid
+      LEFT JOIN (
+        SELECT chat_jid, from_me, status
+        FROM (
+          SELECT chat_jid, from_me, status,
+                 ROW_NUMBER() OVER (PARTITION BY chat_jid ORDER BY timestamp DESC, rowid DESC) as rn
+          FROM messages
+        )
+        WHERE rn = 1
+      ) lm ON lm.chat_jid = c.jid
       ${whereClause}
       ORDER BY 
         CASE WHEN COALESCE(mc.cnt, 0) > 0 THEN 1 ELSE 0 END DESC,
@@ -1143,13 +1760,29 @@ module.exports = {
     const { fastResolveLid, fastDisplayName, fastResolveMention, fastMentionPhone } = createFastResolver();
     return rows.map(c => {
       const resolved = fastResolveLid(c.jid);
+      let displayJid = c.jid;
+      if (c.jid.endsWith('@g.us')) {
+        displayJid = 'Group · WhatsApp';
+      } else if (c.jid.endsWith('@newsletter')) {
+        displayJid = 'Channel · WhatsApp';
+      } else if (c.jid === '0@s.whatsapp.net' || c.jid === '0@c.us') {
+        displayJid = 'Official · WhatsApp';
+      } else if (c.jid === 'status@broadcast' || c.jid.endsWith('@broadcast')) {
+        displayJid = 'Broadcast · WhatsApp';
+      } else if (resolved.endsWith('@lid')) {
+        displayJid = 'WhatsApp User';
+      } else if (resolved.includes('@')) {
+        displayJid = formatPhoneNumber(resolved.split('@')[0]);
+      }
       return {
         ...c,
         last_message_time: c.effective_last_time || c.last_message_time || 0,
+        last_message_from_me: Boolean(c.last_from_me),
+        last_message_status: c.last_status || null,
         is_group: c.jid.endsWith('@g.us'),
         name: fastDisplayName(c.jid, c.name),
         last_message: resolveMentionText(c.last_message, fastResolveMention, fastMentionPhone),
-        display_jid: c.jid.endsWith('@g.us') ? 'Group · WhatsApp' : (resolved.includes('@') ? formatPhoneNumber(resolved.split('@')[0]) : c.jid)
+        display_jid: displayJid
       };
     });
   },
@@ -1159,7 +1792,7 @@ module.exports = {
     } catch (e) {}
   },
   getMessages: (chatJid, limit = 100, before = null) => {
-    if (!chatJid) return [];
+    if (!db || !chatJid) return [];
     const altJid = resolveLidToPhone(chatJid);
     let lidJid = null;
     try {
@@ -1198,13 +1831,18 @@ module.exports = {
       const mentions = [];
       const mentionTargets = {};
       const text = resolveMentionText(m.text, fastResolveMention, fastMentionPhone, mentions, fastResolveMentionTarget, mentionTargets);
+      const previous_text = m.previous_text
+        ? resolveMentionText(m.previous_text, fastResolveMention, fastMentionPhone)
+        : m.previous_text;
 
       let sender = m.sender;
       if (!m.from_me) {
         if (m.participant) {
           sender = fastDisplayName(m.participant, m.sender !== 'Group Member' ? m.sender : null);
-        } else if (sender && sender !== 'Group Member') {
-          sender = fastDisplayName(sender, sender);
+        } else if (m.chat_jid && !m.chat_jid.endsWith('@g.us')) {
+          sender = fastDisplayName(m.chat_jid, m.sender !== 'Group Member' ? m.sender : null);
+        } else if (sender && sender !== 'Group Member' && sender.includes('@')) {
+          sender = fastDisplayName(sender, null);
         }
       }
 
@@ -1212,6 +1850,7 @@ module.exports = {
         ...m,
         sender,
         text,
+        previous_text,
         mentions: mentions.length ? mentions : undefined,
         mention_targets: Object.keys(mentionTargets).length ? mentionTargets : undefined
       };
@@ -1227,6 +1866,10 @@ module.exports = {
       const phoneVal = normalizePhone(phone) || (jid.endsWith('@s.whatsapp.net') ? normalizePhone(jid) : null);
       const lidVal = normalizeLid(lid) || (jid.endsWith('@lid') ? normalizeLid(jid) : null);
 
+      if (lidVal && phoneVal) {
+        lidToPhoneCache.set(lidVal, phoneVal);
+      }
+
       // Never null-out fields on partial updates (pushName/picture notifications only carry some columns)
       db.prepare(`
         INSERT INTO contacts (jid, name, notify, phone, lid)
@@ -1238,7 +1881,16 @@ module.exports = {
           lid = COALESCE(excluded.lid, contacts.lid)
       `).run(jid, nameVal, notifyVal, phoneVal, lidVal);
 
-      propagateContactName(jid, nameVal || notifyVal);
+      if (phoneVal && lidVal) {
+        db.prepare('UPDATE contacts SET lid = COALESCE(lid, ?) WHERE phone = ? OR jid = ?').run(lidVal, phoneVal, `${phoneVal}@s.whatsapp.net`);
+        db.prepare('UPDATE contacts SET phone = COALESCE(phone, ?) WHERE lid = ? OR jid = ?').run(phoneVal, lidVal, `${lidVal}@lid`);
+      }
+
+      if (nameVal) {
+        propagateContactName(jid, nameVal, true);
+      } else if (notifyVal) {
+        propagateContactName(jid, notifyVal, false);
+      }
     } catch (e) {
       console.error('[DB] saveContact error:', e);
     }
@@ -1256,6 +1908,8 @@ module.exports = {
           phone = COALESCE(excluded.phone, contacts.phone),
           lid = COALESCE(excluded.lid, contacts.lid)
       `);
+      const linkLidStmt = db.prepare('UPDATE contacts SET lid = COALESCE(lid, ?) WHERE phone = ? OR jid = ?');
+      const linkPhoneStmt = db.prepare('UPDATE contacts SET phone = COALESCE(phone, ?) WHERE lid = ? OR jid = ?');
       for (const c of contactsList) {
         const jid = normalizeJid(c.jid);
         if (!jid) continue;
@@ -1263,13 +1917,25 @@ module.exports = {
         const notifyVal = c.notify && String(c.notify).trim() ? String(c.notify).trim() : null;
         const phoneVal = normalizePhone(c.phone) || (jid.endsWith('@s.whatsapp.net') ? normalizePhone(jid) : null);
         const lidVal = normalizeLid(c.lid) || (jid.endsWith('@lid') ? normalizeLid(jid) : null);
+        if (lidVal && phoneVal) {
+          lidToPhoneCache.set(lidVal, phoneVal);
+        }
         stmt.run(jid, nameVal, notifyVal, phoneVal, lidVal);
+        if (phoneVal && lidVal) {
+          linkLidStmt.run(lidVal, phoneVal, `${phoneVal}@s.whatsapp.net`);
+          linkPhoneStmt.run(phoneVal, lidVal, `${lidVal}@lid`);
+        }
       }
       db.exec('COMMIT;');
 
       for (const c of contactsList) {
-        const nameVal = (c.name && String(c.name).trim()) || (c.notify && String(c.notify).trim()) || null;
-        if (nameVal) propagateContactName(c.jid, nameVal);
+        const savedName = c.name && String(c.name).trim() ? String(c.name).trim() : null;
+        const notifyName = c.notify && String(c.notify).trim() ? String(c.notify).trim() : null;
+        if (savedName) {
+          propagateContactName(c.jid, savedName, true);
+        } else if (notifyName) {
+          propagateContactName(c.jid, notifyName, false);
+        }
       }
     } catch (e) {
       try { db.exec('ROLLBACK;'); } catch (err) {}
@@ -1334,7 +2000,7 @@ module.exports = {
       console.error('[DB] saveChatsBatch error:', e);
     }
   },
-  saveMessage: ({ id, chat_jid, sender, text, timestamp, from_me, status, participant, media_type, media_filename, media_mimetype, media_size, media_path, raw_message, quoted_stanza_id }) => {
+  saveMessage: ({ id, chat_jid, sender, text, timestamp, from_me, status, participant, media_type, media_filename, media_mimetype, media_size, media_path, raw_message, quoted_stanza_id, is_edited, edited_at, previous_text }) => {
     try {
       if (!module.exports.isJidAllowedByScope(chat_jid)) return;
       // 1. Ensure chat exists first so foreign key is always satisfied
@@ -1354,10 +2020,24 @@ module.exports = {
         `).run(chat_jid, resolvedChatName, from_me ? 0 : 1, previewText, timestamp, timestamp);
       }
 
-      // 2. Now insert message
+      // 2. Now insert or update message (preserving edit metadata on conflict)
       const insert = db.prepare(`
-        INSERT OR REPLACE INTO messages (id, chat_jid, sender, text, timestamp, from_me, status, participant, media_type, media_filename, media_mimetype, media_size, media_path, raw_message, quoted_stanza_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (id, chat_jid, sender, text, timestamp, from_me, status, participant, media_type, media_filename, media_mimetype, media_size, media_path, raw_message, quoted_stanza_id, is_edited, edited_at, previous_text)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          text = CASE WHEN messages.is_edited = 1 AND excluded.is_edited = 0 THEN messages.text ELSE excluded.text END,
+          status = excluded.status,
+          participant = COALESCE(excluded.participant, messages.participant),
+          media_type = COALESCE(excluded.media_type, messages.media_type),
+          media_filename = COALESCE(excluded.media_filename, messages.media_filename),
+          media_mimetype = COALESCE(excluded.media_mimetype, messages.media_mimetype),
+          media_size = CASE WHEN excluded.media_size > 0 THEN excluded.media_size ELSE messages.media_size END,
+          media_path = COALESCE(excluded.media_path, messages.media_path),
+          raw_message = COALESCE(excluded.raw_message, messages.raw_message),
+          quoted_stanza_id = COALESCE(excluded.quoted_stanza_id, messages.quoted_stanza_id),
+          is_edited = MAX(COALESCE(messages.is_edited, 0), COALESCE(excluded.is_edited, 0)),
+          edited_at = COALESCE(excluded.edited_at, messages.edited_at),
+          previous_text = COALESCE(messages.previous_text, excluded.previous_text)
       `);
       insert.run(
         id,
@@ -1374,11 +2054,131 @@ module.exports = {
         media_size || 0,
         media_path || null,
         raw_message ? (typeof raw_message === 'string' ? raw_message : JSON.stringify(raw_message)) : null,
-        quoted_stanza_id || null
+        quoted_stanza_id || null,
+        is_edited ? 1 : 0,
+        edited_at || null,
+        previous_text !== undefined ? previous_text : null
       );
     } catch (err) {
       console.error('[DB] saveMessage error:', err);
     }
+  },
+  applyMessageEdit: ({ chatJid, targetMessageId, editedText, editedAt, media_type, media_filename, media_mimetype, media_size }) => {
+    if (!db || !targetMessageId) return { existedInMessages: false, messageUpdated: false, updatedAlerts: [] };
+    const editTs = editedAt || Date.now();
+    const newText = editedText || '';
+    let existedInMessages = false;
+    let messageUpdated = false;
+    const updatedAlerts = [];
+
+    try {
+      const existingMsg = db.prepare('SELECT id, chat_jid, text, media_type, media_filename, is_edited, edited_at, previous_text FROM messages WHERE id = ?').get(targetMessageId);
+      if (existingMsg) {
+        existedInMessages = true;
+        const currentText = existingMsg.text || '';
+        const textChanged = currentText !== newText;
+        if (textChanged || !existingMsg.is_edited) {
+          const prevText = textChanged
+            ? (existingMsg.previous_text !== null && existingMsg.previous_text !== undefined ? existingMsg.previous_text : currentText)
+            : existingMsg.previous_text;
+          db.prepare(`
+            UPDATE messages
+            SET text = ?,
+                is_edited = 1,
+                edited_at = ?,
+                previous_text = ?,
+                media_type = COALESCE(?, media_type),
+                media_filename = COALESCE(?, media_filename),
+                media_mimetype = COALESCE(?, media_mimetype),
+                media_size = CASE WHEN ? IS NOT NULL AND ? > 0 THEN ? ELSE media_size END
+            WHERE id = ?
+          `).run(
+            newText,
+            editTs,
+            prevText ?? null,
+            media_type || null,
+            media_filename || null,
+            media_mimetype || null,
+            media_size || null,
+            media_size || 0,
+            media_size || 0,
+            targetMessageId
+          );
+          messageUpdated = true;
+
+          const effectiveChatJid = existingMsg.chat_jid || chatJid;
+          if (effectiveChatJid) {
+            const latest = db.prepare('SELECT id FROM messages WHERE chat_jid = ? ORDER BY timestamp DESC LIMIT 1').get(effectiveChatJid);
+            if (latest && latest.id === targetMessageId) {
+              const previewText = newText || (media_filename ? `📎 ${media_filename}` : (existingMsg.media_filename ? `📎 ${existingMsg.media_filename}` : ''));
+              if (previewText) {
+                db.prepare('UPDATE chats SET last_message = ? WHERE jid = ?').run(previewText, effectiveChatJid);
+              }
+            }
+          }
+        }
+      }
+
+      const alertRows = db.prepare('SELECT * FROM alerts WHERE message_id = ?').all(targetMessageId);
+      for (const alert of alertRows) {
+        const currentAlertText = alert.message_text || '';
+        const textChanged = currentAlertText !== newText;
+        if (textChanged || !alert.is_edited) {
+          const prevAlertText = textChanged
+            ? (alert.previous_message_text !== null && alert.previous_message_text !== undefined ? alert.previous_message_text : currentAlertText)
+            : alert.previous_message_text;
+          db.prepare(`
+            UPDATE alerts
+            SET message_text = ?,
+                is_edited = 1,
+                edited_at = ?,
+                previous_message_text = ?
+            WHERE id = ?
+          `).run(newText, editTs, prevAlertText ?? null, alert.id);
+          const updatedRow = db.prepare('SELECT * FROM alerts WHERE id = ?').get(alert.id);
+          if (updatedRow) updatedAlerts.push(updatedRow);
+
+          if (textChanged) {
+            module.exports.addAuditLog({
+              eventType: 'alert_edited',
+              chatJid: alert.chat_jid,
+              chatName: alert.chat_name || getDisplayName(alert.chat_jid, null),
+              actor: alert.sender_name || alert.watched_person_name || 'Member',
+              targetPerson: alert.watched_person_name || alert.sender_name,
+              messageId: targetMessageId,
+              summary: newText || '(Media / Attachment)',
+              details: prevAlertText ? `Edited from "${prevAlertText}"` : 'Message edited',
+              createdAt: editTs
+            });
+          }
+        }
+      }
+
+      const replyAlertRows = db.prepare('SELECT * FROM alerts WHERE reply_msg_id = ?').all(targetMessageId);
+      for (const alert of replyAlertRows) {
+        const currentReplyText = alert.reply_text || '';
+        const textChanged = currentReplyText !== newText;
+        if (textChanged || !alert.reply_is_edited) {
+          const prevReplyText = textChanged
+            ? (alert.previous_reply_text !== null && alert.previous_reply_text !== undefined ? alert.previous_reply_text : currentReplyText)
+            : alert.previous_reply_text;
+          db.prepare(`
+            UPDATE alerts
+            SET reply_text = ?,
+                reply_is_edited = 1,
+                reply_edited_at = ?,
+                previous_reply_text = ?
+            WHERE id = ?
+          `).run(newText, editTs, prevReplyText ?? null, alert.id);
+          const updatedRow = db.prepare('SELECT * FROM alerts WHERE id = ?').get(alert.id);
+          if (updatedRow) updatedAlerts.push(updatedRow);
+        }
+      }
+    } catch (err) {
+      console.error('[DB] applyMessageEdit error:', err);
+    }
+
+    return { existedInMessages, messageUpdated, updatedAlerts };
   },
   saveMessagesBatch: (messages) => {
     if (!messages || messages.length === 0) return;
@@ -1391,16 +2191,40 @@ module.exports = {
         if (!chatJid) continue;
         if (!module.exports.isJidAllowedByScope(chatJid, scope)) continue;
         const fromMe = Boolean(msg.key.fromMe);
-        const id = msg.key.id;
+        const editInfo = extractEditedMessageInfo(msg.message);
+        const id = (editInfo && editInfo.targetMessageId) ? editInfo.targetMessageId : msg.key.id;
+        const isEditedMsg = Boolean(editInfo?.targetMessageId || msg.message?.editedMessage);
         const timestamp = (msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now());
+        const editedAt = isEditedMsg ? (editInfo?.editedAt || timestamp) : null;
 
-        const { content, doc, img, vid, aud, stk, media_type, media_filename, media_mimetype, media_size, text, quoted_stanza_id } = extractMessageMedia(msg.message);
+        const sourceMessage = (editInfo && editInfo.editedContent) ? editInfo.editedContent : msg.message;
+        const { content, doc, img, vid, aud, stk, media_type, media_filename, media_mimetype, media_size, text, quoted_stanza_id } = extractMessageMedia(sourceMessage);
         if (!text && !media_type) {
           if (isContentlessMessage(content)) {
-            db.prepare("DELETE FROM messages WHERE id = ? AND media_type IS NULL AND (text IS NULL OR text = '')").run(id);
+            if (!editInfo) {
+              db.prepare("DELETE FROM messages WHERE id = ? AND media_type IS NULL AND (text IS NULL OR text = '')").run(id);
+            }
             continue;
           }
           console.log('[DB] Unhandled empty message keys:', id, Object.keys(msg.message || {}), Object.keys(content || {}));
+        }
+
+        if (editInfo && editInfo.targetMessageId) {
+          const existingTarget = db.prepare('SELECT id, text, previous_text FROM messages WHERE id = ?').get(id);
+          if (existingTarget) {
+            const currentText = existingTarget.text || '';
+            const nextText = text || '';
+            const textChanged = currentText !== nextText;
+            const prevText = textChanged
+              ? (existingTarget.previous_text !== null && existingTarget.previous_text !== undefined ? existingTarget.previous_text : currentText)
+              : existingTarget.previous_text;
+            db.prepare(`
+              UPDATE messages
+              SET text = ?, is_edited = 1, edited_at = ?, previous_text = ?
+              WHERE id = ?
+            `).run(nextText, editedAt, prevText ?? null, id);
+            continue;
+          }
         }
 
         const previewText = text || (media_filename ? `📎 ${media_filename}` : '');
@@ -1444,10 +2268,28 @@ module.exports = {
           `).run(chatJid, chatName, 0, previewText, timestamp, timestamp);
         }
 
-        // 2. Insert message
+        // 2. Insert or merge message
         db.prepare(`
-          INSERT OR REPLACE INTO messages (id, chat_jid, sender, text, timestamp, from_me, status, participant, media_type, media_filename, media_mimetype, media_size, media_path, raw_message, quoted_stanza_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO messages (id, chat_jid, sender, text, timestamp, from_me, status, participant, media_type, media_filename, media_mimetype, media_size, media_path, raw_message, quoted_stanza_id, is_edited, edited_at, previous_text)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            text = CASE
+              WHEN excluded.is_edited = 1 THEN excluded.text
+              WHEN messages.is_edited = 1 THEN messages.text
+              ELSE excluded.text
+            END,
+            previous_text = CASE
+              WHEN excluded.is_edited = 1 AND messages.text != excluded.text THEN COALESCE(messages.previous_text, messages.text)
+              ELSE messages.previous_text
+            END,
+            is_edited = MAX(COALESCE(messages.is_edited, 0), COALESCE(excluded.is_edited, 0)),
+            edited_at = COALESCE(excluded.edited_at, messages.edited_at),
+            participant = COALESCE(excluded.participant, messages.participant),
+            media_type = COALESCE(excluded.media_type, messages.media_type),
+            media_filename = COALESCE(excluded.media_filename, messages.media_filename),
+            media_mimetype = COALESCE(excluded.media_mimetype, messages.media_mimetype),
+            media_size = CASE WHEN excluded.media_size > 0 THEN excluded.media_size ELSE messages.media_size END,
+            quoted_stanza_id = COALESCE(excluded.quoted_stanza_id, messages.quoted_stanza_id)
         `).run(
           id,
           chatJid,
@@ -1455,7 +2297,7 @@ module.exports = {
           text || '',
           timestamp,
           fromMe ? 1 : 0,
-          'received',
+          mapWaStatus(msg.status, fromMe),
           participant || null,
           media_type,
           media_filename,
@@ -1463,7 +2305,10 @@ module.exports = {
           media_size,
           null,
           (doc || img || vid || aud || stk) ? JSON.stringify(msg) : null,
-          quoted_stanza_id || null
+          quoted_stanza_id || null,
+          isEditedMsg ? 1 : 0,
+          editedAt,
+          null
         );
       }
       db.exec('COMMIT;');
@@ -1479,6 +2324,35 @@ module.exports = {
       return null;
     }
   },
+  deleteMessageById: (id) => {
+    if (!db || !id) return false;
+    try {
+      const existing = db.prepare('SELECT id, chat_jid, media_path FROM messages WHERE id = ?').get(id);
+      if (!existing) return false;
+      db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+
+      const latest = db.prepare(`
+        SELECT text, media_filename, timestamp
+        FROM messages
+        WHERE chat_jid = ?
+        ORDER BY timestamp DESC
+        LIMIT 1
+      `).get(existing.chat_jid);
+
+      if (latest) {
+        const preview = latest.text || (latest.media_filename ? `📎 ${latest.media_filename}` : '');
+        db.prepare('UPDATE chats SET last_message = ?, last_message_time = ?, updated_at = ? WHERE jid = ?')
+          .run(preview, latest.timestamp, Date.now(), existing.chat_jid);
+      } else {
+        db.prepare('UPDATE chats SET last_message = ?, last_message_time = 0, updated_at = ? WHERE jid = ?')
+          .run('', Date.now(), existing.chat_jid);
+      }
+      return existing;
+    } catch (e) {
+      console.error('[DB] deleteMessageById error:', e);
+      return false;
+    }
+  },
   updateMediaPath: (id, mediaPath) => {
     try {
       return db.prepare('UPDATE messages SET media_path = ? WHERE id = ?').run(mediaPath, id);
@@ -1486,17 +2360,42 @@ module.exports = {
       return null;
     }
   },
+  updateMessageStatus: (id, nextStatus) => {
+    if (!db || !id || !nextStatus) return false;
+    try {
+      const rank = { error: 0, received: 1, sent: 1, delivered: 2, read: 3 };
+      const row = db.prepare('SELECT id, from_me, status FROM messages WHERE id = ?').get(id);
+      if (!row || !row.from_me) return false;
+      const curRank = rank[row.status] ?? 1;
+      const nextRank = rank[nextStatus] ?? 1;
+      if (nextRank <= curRank && row.status === nextStatus) return false;
+      if (nextRank < curRank && nextStatus !== 'error') return false;
+      db.prepare('UPDATE messages SET status = ? WHERE id = ?').run(nextStatus, id);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
   getRules: () => {
+    if (!db) return [];
     const rows = db.prepare('SELECT * FROM rules ORDER BY id ASC').all();
     return rows.map(r => ({
       ...r,
-      mention: r.mention || 'none'
+      mention: r.mention || 'none',
+      mention_targets: parseJsonArray(r.mention_targets),
+      target_chats: parseJsonArray(r.target_chats)
     }));
   },
-  addRule: ({ name, keyword, condition, action, template, delay_sec, enabled, mention }) => {
+  addRule: ({ name, keyword, condition, action, template, delay_sec, enabled, mention, mention_targets, target_chats }) => {
+    const serializedMentionTargets = mention_targets !== undefined
+      ? JSON.stringify(parseJsonArray(mention_targets))
+      : '[]';
+    const serializedTargetChats = target_chats !== undefined
+      ? JSON.stringify(parseJsonArray(target_chats))
+      : '[]';
     return db.prepare(`
-      INSERT INTO rules (name, keyword, condition, action, template, delay_sec, enabled, mention)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO rules (name, keyword, condition, action, template, delay_sec, enabled, mention, mention_targets, target_chats)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       name,
       keyword || '',
@@ -1505,10 +2404,18 @@ module.exports = {
       template || '',
       delay_sec !== undefined ? delay_sec : 0,
       enabled !== undefined ? enabled : 1,
-      mention || 'none'
+      mention || 'none',
+      serializedMentionTargets,
+      serializedTargetChats
     );
   },
-  updateRule: ({ id, name, keyword, condition, action, template, delay_sec, enabled, mention }) => {
+  updateRule: ({ id, name, keyword, condition, action, template, delay_sec, enabled, mention, mention_targets, target_chats }) => {
+    const serializedMentionTargets = mention_targets !== undefined
+      ? JSON.stringify(parseJsonArray(mention_targets))
+      : null;
+    const serializedTargetChats = target_chats !== undefined
+      ? JSON.stringify(parseJsonArray(target_chats))
+      : null;
     return db.prepare(`
       UPDATE rules
       SET name = COALESCE(?, name),
@@ -1518,7 +2425,9 @@ module.exports = {
           template = COALESCE(?, template),
           delay_sec = COALESCE(?, delay_sec),
           enabled = COALESCE(?, enabled),
-          mention = COALESCE(?, mention)
+          mention = COALESCE(?, mention),
+          mention_targets = COALESCE(?, mention_targets),
+          target_chats = COALESCE(?, target_chats)
       WHERE id = ?
     `).run(
       name !== undefined ? name : null,
@@ -1529,6 +2438,8 @@ module.exports = {
       delay_sec !== undefined ? delay_sec : null,
       enabled !== undefined ? enabled : null,
       mention !== undefined ? mention : null,
+      serializedMentionTargets,
+      serializedTargetChats,
       id
     );
   },
@@ -1539,9 +2450,16 @@ module.exports = {
     db.prepare('DELETE FROM rules WHERE id = ?').run(id);
   },
   getRuleSummary: () => {
+    if (!db) return [];
     const rules = db.prepare('SELECT * FROM rules ORDER BY id ASC').all();
     return rules.map(rule => {
-      const q = buildRuleMatchQuery(rule);
+      const normalizedRule = {
+        ...rule,
+        mention: rule.mention || 'none',
+        mention_targets: parseJsonArray(rule.mention_targets),
+        target_chats: parseJsonArray(rule.target_chats)
+      };
+      const q = buildRuleMatchQuery(normalizedRule);
       let total_matches = 0;
       let total_chats = 0;
       try {
@@ -1552,16 +2470,14 @@ module.exports = {
         console.error('[DB] rule count error:', e);
       }
       return {
-        rule: {
-          ...rule,
-          mention: rule.mention || 'none'
-        },
+        rule: normalizedRule,
         total_matches,
         total_chats
       };
     });
   },
   getRuleMatches: (ruleId, limit = 150) => {
+    if (!db) return [];
     const rule = db.prepare('SELECT * FROM rules WHERE id = ?').get(ruleId);
     if (!rule) return [];
     const q = buildRuleMatchQuery(rule);
@@ -1588,8 +2504,10 @@ module.exports = {
         if (!r.from_me) {
           if (r.participant) {
             sender = fastDisplayName(r.participant, r.sender !== 'Group Member' ? r.sender : null);
-          } else if (sender && sender !== 'Group Member') {
-            sender = fastDisplayName(sender, sender);
+          } else if (r.chat_jid && !r.chat_jid.endsWith('@g.us')) {
+            sender = fastDisplayName(r.chat_jid, r.sender !== 'Group Member' ? r.sender : null);
+          } else if (sender && sender !== 'Group Member' && sender.includes('@')) {
+            sender = fastDisplayName(sender, null);
           }
         }
         return {
@@ -1632,7 +2550,7 @@ module.exports = {
       console.error('[DB] renameContact error:', e);
     }
   },
-  getTriggerLogs: (limit = 20) => db.prepare('SELECT * FROM trigger_logs ORDER BY created_at DESC LIMIT ?').all(limit),
+  getTriggerLogs: (limit = 20) => (db ? db.prepare('SELECT * FROM trigger_logs ORDER BY created_at DESC LIMIT ?').all(limit) : []),
   logTrigger: ({ rule_id, rule_name, chat_jid, contact_name, matched_keyword, action_taken }) => {
     db.prepare(`
       INSERT INTO trigger_logs (rule_id, rule_name, chat_jid, contact_name, matched_keyword, action_taken, created_at)
@@ -1640,6 +2558,7 @@ module.exports = {
     `).run(rule_id || null, rule_name, chat_jid, contact_name, matched_keyword, action_taken, Date.now());
   },
   searchMessages: (queryOrOpts, filterArg = 'all') => {
+    if (!db) return [];
     const opts = (queryOrOpts && typeof queryOrOpts === 'object')
       ? queryOrOpts
       : { query: queryOrOpts || '', filter: filterArg || 'all' };
@@ -1772,20 +2691,26 @@ module.exports = {
         WHERE jid NOT LIKE '%@g.us' AND jid != 'status@broadcast'
       `).all();
       const chatRows = db.prepare(`
-        SELECT jid, name
+        SELECT jid, name, avatar_ver
         FROM chats
         WHERE jid NOT LIKE '%@g.us' AND jid != 'status@broadcast'
-          AND name IS NOT NULL AND TRIM(name) != ''
+          AND ( (name IS NOT NULL AND TRIM(name) != '') OR COALESCE(avatar_ver, 0) > 0 )
       `).all();
+
+      const avatarVerByJid = new Map();
+      for (const ch of chatRows) {
+        if (ch.jid && ch.avatar_ver) avatarVerByJid.set(ch.jid, ch.avatar_ver);
+      }
 
       const merged = new Map();
       const ingest = (row, sourcePriority) => {
         const savedName = row.name && String(row.name).trim();
         const notifyName = row.notify && String(row.notify).trim();
-        const candidateLabel = hasRealLetters(savedName)
+        const isSaved = hasRealLetters(savedName) && !ignoredLabels.has(savedName.toLowerCase());
+        const candidateLabel = isSaved
           ? savedName
-          : (hasRealLetters(notifyName) ? notifyName : '');
-        if (!candidateLabel || ignoredLabels.has(candidateLabel.toLowerCase())) return;
+          : (hasRealLetters(notifyName) ? formatUnsavedPushName(notifyName) : '');
+        if (!candidateLabel || ignoredLabels.has(candidateLabel.replace(/^~\s*/, '').toLowerCase())) return;
 
         let phone = normalizePhone(row.phone) || (row.jid?.endsWith('@s.whatsapp.net') ? normalizePhone(row.jid) : null);
         const lid = normalizeLid(row.lid) || (row.jid?.endsWith('@lid') ? normalizeLid(row.jid) : null);
@@ -1801,6 +2726,7 @@ module.exports = {
         if (!key) return;
         const labelPriority = hasRealLetters(savedName) ? sourcePriority : sourcePriority - 1;
         const preferredJid = phone ? `${phone}@s.whatsapp.net` : (row.jid || (lid ? `${lid}@lid` : ''));
+        const rowAvatarVer = row.avatar_ver || avatarVerByJid.get(preferredJid) || avatarVerByJid.get(row.jid) || (lid ? avatarVerByJid.get(`${lid}@lid`) : 0) || 0;
         const prev = merged.get(key);
         const aliasTerms = [savedName, notifyName]
           .filter(v => v && hasRealLetters(v) && !ignoredLabels.has(v.toLowerCase()));
@@ -1810,6 +2736,7 @@ module.exports = {
             phone: phone || '',
             jid: preferredJid,
             lid: lid || '',
+            avatar_ver: rowAvatarVer,
             _aliases: new Set(aliasTerms),
             _prio: labelPriority
           });
@@ -1821,6 +2748,7 @@ module.exports = {
           }
           if (!prev.phone && phone) prev.phone = phone;
           if (!prev.lid && lid) prev.lid = lid;
+          if (!prev.avatar_ver && rowAvatarVer) prev.avatar_ver = rowAvatarVer;
           if ((!prev.jid || prev.jid.endsWith('@lid')) && preferredJid.endsWith('@s.whatsapp.net')) {
             prev.jid = preferredJid;
           }
@@ -1828,14 +2756,14 @@ module.exports = {
       };
 
       for (const c of contactRows) ingest(c, 3);
-      for (const ch of chatRows) ingest({ jid: ch.jid, name: ch.name, notify: null, phone: null, lid: null }, 1);
+      for (const ch of chatRows) ingest({ jid: ch.jid, name: null, avatar_ver: ch.avatar_ver, notify: ch.name, phone: null, lid: null }, 1);
 
       return Array.from(merged.values())
         .map(({ _prio, _aliases, ...rest }) => ({
           ...rest,
           aliases: Array.from(_aliases).filter(a => a !== rest.name).join(' ')
         }))
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+        .sort((a, b) => a.name.replace(/^~\s*/, '').localeCompare(b.name.replace(/^~\s*/, ''), undefined, { sensitivity: 'base' }))
         .slice(0, 1000);
     } catch (e) {
       return [];
@@ -1940,7 +2868,7 @@ module.exports = {
     }
     return null;
   },
-  createWatchedPersonAlert: ({ watchedPerson, chatJid, messageId, senderJid, senderName, messageText, messageTimestamp }) => {
+  createWatchedPersonAlert: ({ watchedPerson, chatJid, messageId, senderJid, senderName, messageText, messageTimestamp, isEdited = false, editedAt = null, previousMessageText = null }) => {
     if (!watchedPerson || !chatJid || !messageId) return null;
     const chatName = getDisplayName(chatJid, null);
     const resolvedSender = senderJid ? getDisplayName(senderJid, senderName) : (senderName || watchedPerson.name);
@@ -1948,8 +2876,9 @@ module.exports = {
       INSERT OR IGNORE INTO alerts (
         alert_type, watched_person_id, watched_person_name,
         chat_jid, chat_name, message_id, sender_jid, sender_name,
-        message_text, message_timestamp, status, created_at
-      ) VALUES ('watched_person', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        message_text, message_timestamp, status, created_at,
+        is_edited, edited_at, previous_message_text
+      ) VALUES ('watched_person', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
     `).run(
       watchedPerson.id,
       watchedPerson.name,
@@ -1960,10 +2889,14 @@ module.exports = {
       resolvedSender,
       messageText || '',
       messageTimestamp || Date.now(),
-      Date.now()
+      Date.now(),
+      isEdited ? 1 : 0,
+      editedAt || null,
+      previousMessageText !== undefined ? previousMessageText : null
     );
     if (res.changes === 0) return null;
     const created = db.prepare('SELECT * FROM alerts WHERE id = ?').get(res.lastInsertRowid);
+    const isGroupChat = chatJid.endsWith('@g.us');
     module.exports.addAuditLog({
       eventType: 'alert_created',
       chatJid,
@@ -1972,7 +2905,7 @@ module.exports = {
       targetPerson: watchedPerson.name,
       messageId,
       summary: messageText || '(Media / Attachment)',
-      details: 'Watched person posted in group',
+      details: isGroupChat ? 'Watched person posted in group' : 'Watched person sent a direct message',
       createdAt: messageTimestamp || Date.now()
     });
     return created;
@@ -2011,9 +2944,14 @@ module.exports = {
       return a.length >= 10 && b.length >= 10 && (a.endsWith(b.slice(-10)) || b.endsWith(a.slice(-10)));
     };
 
+    const owner = getOwnerInfo();
+    const ownerDisplayName = (owner.name && owner.name.trim()) || (owner.phone ? formatPhoneNumber(owner.phone) : 'Me');
+    const ownerJid = owner.phone ? `${owner.phone}@s.whatsapp.net` : 'Me';
+
     const resolvedReplySender = fromMe
-      ? 'Me (Admin)'
+      ? ownerDisplayName
       : (replySenderJid ? getDisplayName(replySenderJid, replySenderName) : (replySenderName || 'Group member'));
+    const resolvedReplySenderJid = fromMe ? ownerJid : (replySenderJid || null);
 
     const updateStmt = db.prepare(`
       UPDATE alerts
@@ -2021,6 +2959,7 @@ module.exports = {
           reply_type = ?,
           reply_msg_id = ?,
           reply_sender = ?,
+          reply_sender_jid = ?,
           reply_text = ?,
           replied_at = ?
       WHERE id = ?
@@ -2082,6 +3021,7 @@ module.exports = {
         replyType,
         replyMsgId,
         resolvedReplySender,
+        resolvedReplySenderJid,
         replyText || '',
         replyTimestamp || Date.now(),
         alert.id
@@ -2106,9 +3046,26 @@ module.exports = {
     return updated;
   },
   getAlerts: (statusFilter = 'all', limit = 200, typeFilter = 'all') => {
+    if (!db) return [];
     try {
+      const scope = module.exports.getChatScope();
+      const baseExclude = "chat_jid != 'status@broadcast' AND chat_jid NOT LIKE '%@broadcast' AND chat_jid NOT LIKE '%@newsletter' AND chat_jid != '0@s.whatsapp.net' AND chat_jid != '0@c.us'";
+      const scopeClause = scope === 'groups'
+        ? "chat_jid LIKE '%@g.us'"
+        : scope === 'direct'
+          ? `(chat_jid NOT LIKE '%@g.us' AND ${baseExclude})`
+          : `(${baseExclude})`;
+
+      const includeUnanswered = module.exports.getSetting('alert_unanswered_enabled', '1') !== '0';
+      const unansweredScope = module.exports.getSetting('alert_unanswered_scope', 'watched');
+
       let sql = 'SELECT * FROM alerts';
-      const clauses = [];
+      const clauses = [scopeClause];
+      if (!includeUnanswered) {
+        clauses.push("alert_type != 'unanswered_2h'");
+      } else if (unansweredScope !== 'all') {
+        clauses.push("(alert_type != 'unanswered_2h' OR (watched_person_id IS NOT NULL AND watched_person_id IN (SELECT id FROM watched_people)))");
+      }
       const params = [];
       if (statusFilter === 'pending' || statusFilter === 'replied') {
         clauses.push('status = ?');
@@ -2125,29 +3082,75 @@ module.exports = {
       params.push(limit);
       const rows = db.prepare(sql).all(...params);
       const { fastDisplayName, fastResolveMention, fastMentionPhone } = createFastResolver();
-      return rows.map(a => ({
-        ...a,
-        chat_name: fastDisplayName(a.chat_jid, a.chat_name),
-        sender_name: a.sender_jid ? fastDisplayName(a.sender_jid, a.sender_name) : (a.sender_name || a.watched_person_name),
-        message_text: resolveMentionText(a.message_text || '', fastResolveMention, fastMentionPhone),
-        reply_text: resolveMentionText(a.reply_text || '', fastResolveMention, fastMentionPhone)
-      }));
+      const owner = getOwnerInfo();
+      const ownerName = (owner.name && owner.name.trim()) || (owner.phone ? formatPhoneNumber(owner.phone) : 'Me');
+      const ownerJid = owner.phone ? `${owner.phone}@s.whatsapp.net` : null;
+
+      return rows.map(a => {
+        const isOwnerReply = Boolean(
+          a.reply_type === 'manual' ||
+          a.reply_sender === 'Me (Admin)' ||
+          a.reply_sender === 'Me' ||
+          a.reply_sender_jid === 'Me' ||
+          (ownerJid && a.reply_sender_jid === ownerJid)
+        );
+        const resolvedReplySender = isOwnerReply
+          ? ownerName
+          : (a.reply_sender_jid ? fastDisplayName(a.reply_sender_jid, a.reply_sender) : a.reply_sender);
+        const resolvedWatchedName = a.watched_person_name
+          ? (a.sender_jid ? fastDisplayName(a.sender_jid, a.watched_person_name) : a.watched_person_name)
+          : null;
+        return {
+          ...a,
+          chat_name: fastDisplayName(a.chat_jid, a.chat_name),
+          sender_name: a.sender_jid ? fastDisplayName(a.sender_jid, a.sender_name) : (a.sender_name || a.watched_person_name),
+          watched_person_name: resolvedWatchedName || a.watched_person_name,
+          reply_sender: resolvedReplySender,
+          reply_sender_jid: isOwnerReply ? ownerJid : (a.reply_sender_jid || null),
+          is_owner_reply: isOwnerReply,
+          owner_jid: ownerJid,
+          message_text: resolveMentionText(a.message_text || '', fastResolveMention, fastMentionPhone),
+          previous_message_text: a.previous_message_text ? resolveMentionText(a.previous_message_text, fastResolveMention, fastMentionPhone) : a.previous_message_text,
+          reply_text: resolveMentionText(a.reply_text || '', fastResolveMention, fastMentionPhone),
+          previous_reply_text: a.previous_reply_text ? resolveMentionText(a.previous_reply_text, fastResolveMention, fastMentionPhone) : a.previous_reply_text
+        };
+      });
     } catch (e) {
       console.error('[DB] getAlerts error:', e);
       return [];
     }
   },
   getAlertCounts: () => {
+    if (!db) return { total: 0, pending: 0, replied: 0, unansweredPending: 0, watchedPending: 0 };
     try {
+      const scope = module.exports.getChatScope();
+      const baseExclude = "chat_jid != 'status@broadcast' AND chat_jid NOT LIKE '%@broadcast' AND chat_jid NOT LIKE '%@newsletter' AND chat_jid != '0@s.whatsapp.net' AND chat_jid != '0@c.us'";
+      const scopeClause = scope === 'groups'
+        ? "chat_jid LIKE '%@g.us'"
+        : scope === 'direct'
+          ? `(chat_jid NOT LIKE '%@g.us' AND ${baseExclude})`
+          : `(${baseExclude})`;
+
+      const includeUnanswered = module.exports.getSetting('alert_unanswered_enabled', '1') !== '0';
+      const unansweredScope = module.exports.getSetting('alert_unanswered_scope', 'watched');
+      const unansweredExclusion = !includeUnanswered
+        ? " AND alert_type != 'unanswered_2h'"
+        : (unansweredScope !== 'all'
+          ? " AND (alert_type != 'unanswered_2h' OR (watched_person_id IS NOT NULL AND watched_person_id IN (SELECT id FROM watched_people)))"
+          : '');
+      const thresholdHours = Math.min(168, Math.max(1, parseInt(module.exports.getSetting('alert_threshold_hours', '2'), 10) || 2));
+      const cutoffTs = Date.now() - thresholdHours * 60 * 60 * 1000;
+
       const row = db.prepare(`
         SELECT
           COUNT(*) as total,
           SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending,
           SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) as replied,
-          SUM(CASE WHEN status = 'pending' AND alert_type = 'unanswered_2h' THEN 1 ELSE 0 END) as unansweredPending,
+          SUM(CASE WHEN status = 'pending' AND (alert_type = 'unanswered_2h' OR message_timestamp <= ?) THEN 1 ELSE 0 END) as unansweredPending,
           SUM(CASE WHEN status = 'pending' AND alert_type = 'watched_person' THEN 1 ELSE 0 END) as watchedPending
         FROM alerts
-      `).get();
+        WHERE ${scopeClause}${unansweredExclusion}
+      `).get(cutoffTs);
       return {
         total: row?.total || 0,
         pending: row?.pending || 0,
@@ -2160,31 +3163,43 @@ module.exports = {
     }
   },
   scanUnansweredGroupThreads: (days = 7, thresholdHours = 2) => {
-    const thresholdMs = Math.max(1, Number(thresholdHours) || 2) * 60 * 60 * 1000;
+    if (!db) return { created: 0 };
+    const hours = Math.max(1, Number(thresholdHours) || 2);
+    const thresholdMs = hours * 60 * 60 * 1000;
     const now = Date.now();
     const since = now - Math.max(1, Number(days) || 7) * 24 * 60 * 60 * 1000;
     const trivialAckRe = /^(?:ok+|okay|k+|ty|thx|thanks+|thank\s+you|noted|sure|done|yes|yep|yeah|no|nope|hmm+|cool|great|nice|good\s+morning|good\s+night|gm|gn|congrats|congratulations|welcome)$/i;
     const celebrationRe = /\b(?:happy\s+(?:(?:\w+|\d+(?:st|nd|rd|th))\s+){0,3}(?:birthday|bday|anniversary|work\s+anniversary|new\s+year|diwali|holi|eid|christmas)|wishes\s+you\s+a\s+very\s+happy)\b/i;
 
-    const groups = db.prepare(`
+    const scope = module.exports.getChatScope();
+    const baseExclude = "chat_jid != 'status@broadcast' AND chat_jid NOT LIKE '%@broadcast' AND chat_jid NOT LIKE '%@newsletter' AND chat_jid != '0@s.whatsapp.net' AND chat_jid != '0@c.us'";
+    const scopeClause = scope === 'groups'
+      ? "chat_jid LIKE '%@g.us'"
+      : scope === 'direct'
+        ? `(chat_jid NOT LIKE '%@g.us' AND ${baseExclude})`
+        : `(${baseExclude})`;
+
+    const chatsToScan = db.prepare(`
       SELECT DISTINCT chat_jid
       FROM messages
-      WHERE chat_jid LIKE '%@g.us' AND timestamp >= ?
+      WHERE ${scopeClause} AND timestamp >= ?
     `).all(since);
 
+    const unansweredScope = module.exports.getSetting('alert_unanswered_scope', 'watched');
     const { fastDisplayName } = createFastResolver();
     const insertAlert = db.prepare(`
       INSERT OR IGNORE INTO alerts (
         alert_type, watched_person_id, watched_person_name,
         chat_jid, chat_name, message_id, sender_jid, sender_name,
-        message_text, message_timestamp, status, created_at
-      ) VALUES ('unanswered_2h', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        message_text, message_timestamp, status, created_at,
+        is_edited, edited_at, previous_message_text
+      ) VALUES ('unanswered_2h', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
     `);
 
     let created = 0;
-    for (const g of groups) {
+    for (const g of chatsToScan) {
       const msgs = db.prepare(`
-        SELECT id, chat_jid, sender, participant, text, media_type, media_filename, timestamp, from_me
+        SELECT id, chat_jid, sender, participant, text, media_type, media_filename, timestamp, from_me, is_edited, edited_at, previous_text
         FROM messages
         WHERE chat_jid = ? AND timestamp >= ?
           AND (COALESCE(text, '') != '' OR media_type IS NOT NULL OR media_filename IS NOT NULL)
@@ -2220,21 +3235,39 @@ module.exports = {
       }
       if (body && !body.includes('?') && celebrationRe.test(body)) continue;
 
+      const isGroupChat = g.chat_jid.endsWith('@g.us');
       const chatName = fastDisplayName(g.chat_jid, null);
-      const senderName = latest.participant
-        ? fastDisplayName(latest.participant, latest.sender !== 'Group Member' ? latest.sender : null)
-        : (latest.sender || 'Group Member');
+      const effectiveSenderJid = isGroupChat ? (latest.participant || null) : g.chat_jid;
+      const watchedMatch = module.exports.findWatchedPersonMatch({
+        participant: effectiveSenderJid,
+        senderName: latest.sender
+      });
+      if (unansweredScope !== 'all') {
+        if (!watchedMatch) continue;
+        if (watchedMatch.created_at && turnStartTs < watchedMatch.created_at) continue;
+      }
+      const existingSameAlert = db.prepare('SELECT id FROM alerts WHERE message_id = ? LIMIT 1').get(latest.id);
+      if (existingSameAlert) continue;
+
+      const senderName = effectiveSenderJid
+        ? fastDisplayName(effectiveSenderJid, latest.sender !== 'Group Member' ? latest.sender : null)
+        : (latest.sender || (isGroupChat ? 'Group Member' : chatName));
       const displayBody = body || (latest.media_filename ? `📎 ${latest.media_filename}` : '(Media / Attachment)');
 
       const res = insertAlert.run(
+        watchedMatch?.id || null,
+        watchedMatch?.name || null,
         g.chat_jid,
         chatName,
         latest.id,
-        latest.participant || null,
+        effectiveSenderJid,
         senderName,
         displayBody,
         turnStartTs,
-        now
+        now,
+        latest.is_edited ? 1 : 0,
+        latest.edited_at || null,
+        latest.previous_text ?? null
       );
       if (res.changes > 0) {
         created++;
@@ -2243,10 +3276,12 @@ module.exports = {
           chatJid: g.chat_jid,
           chatName,
           actor: senderName,
-          targetPerson: 'Unanswered > 2h',
+          targetPerson: watchedMatch ? `Not replied to ${watchedMatch.name} > ${hours}h` : `Unanswered > ${hours}h`,
           messageId: latest.id,
           summary: displayBody,
-          details: 'Group thread unanswered for more than 2 hours',
+          details: isGroupChat
+            ? `Group message unanswered for more than ${hours} hour(s)`
+            : `Direct chat unanswered for more than ${hours} hour(s)`,
           createdAt: now
         });
       }
@@ -2255,24 +3290,38 @@ module.exports = {
     return { created };
   },
   scanGroupHistoryForAlerts: (days = 7) => {
+    if (!db) return { created: 0, replied: 0 };
+    if (db.prepare("SELECT value FROM settings WHERE key = 'alert_watched_enabled'").get()?.value === '0') {
+      return { created: 0, replied: 0 };
+    }
     const watched = db.prepare('SELECT * FROM watched_people').all();
     if (!watched.length) return { created: 0, replied: 0 };
 
+    const scope = module.exports.getChatScope();
+    const baseExclude = "chat_jid != 'status@broadcast' AND chat_jid NOT LIKE '%@broadcast' AND chat_jid NOT LIKE '%@newsletter' AND chat_jid != '0@s.whatsapp.net' AND chat_jid != '0@c.us'";
+    const scopeClause = scope === 'groups'
+      ? "chat_jid LIKE '%@g.us'"
+      : scope === 'direct'
+        ? `(chat_jid NOT LIKE '%@g.us' AND ${baseExclude})`
+        : `(${baseExclude})`;
+
     const since = Date.now() - days * 24 * 60 * 60 * 1000;
     const rows = db.prepare(`
-      SELECT id, chat_jid, sender, participant, text, timestamp, from_me, quoted_stanza_id
+      SELECT id, chat_jid, sender, participant, text, timestamp, from_me, quoted_stanza_id, is_edited, edited_at, previous_text
       FROM messages
-      WHERE chat_jid LIKE '%@g.us' AND timestamp >= ?
+      WHERE ${scopeClause} AND timestamp >= ?
       ORDER BY timestamp ASC
     `).all(since);
 
     let created = 0;
     let replied = 0;
     for (const m of rows) {
+      const isGroupChat = m.chat_jid?.endsWith('@g.us');
+      const senderJid = isGroupChat ? (m.participant || null) : m.chat_jid;
       const updated = module.exports.markAlertsRepliedOnMessage({
         chatJid: m.chat_jid,
         replyMsgId: m.id,
-        replySenderJid: m.from_me ? 'Me' : (m.participant || null),
+        replySenderJid: m.from_me ? 'Me' : senderJid,
         replySenderName: m.sender,
         replyText: m.text,
         replyTimestamp: m.timestamp,
@@ -2284,18 +3333,21 @@ module.exports = {
 
       if (!m.from_me) {
         const match = module.exports.findWatchedPersonMatch({
-          participant: m.participant,
+          participant: senderJid,
           senderName: m.sender
         });
-        if (match) {
+        if (match && m.timestamp >= (match.created_at || 0)) {
           const inserted = module.exports.createWatchedPersonAlert({
             watchedPerson: match,
             chatJid: m.chat_jid,
             messageId: m.id,
-            senderJid: m.participant,
+            senderJid,
             senderName: m.sender,
             messageText: m.text,
-            messageTimestamp: m.timestamp
+            messageTimestamp: m.timestamp,
+            isEdited: Boolean(m.is_edited),
+            editedAt: m.edited_at || null,
+            previousMessageText: m.previous_text ?? null
           });
           if (inserted) created++;
         }
@@ -2390,8 +3442,13 @@ module.exports = {
   getAuditLogs: ({ eventType = 'all', chatJid = '', limit = 250 } = {}) => {
     try {
       module.exports.seedAuditLogsIfEmpty();
+      const includeUnanswered = module.exports.getSetting('alert_unanswered_enabled', '1') !== '0';
+      const unansweredScope = module.exports.getSetting('alert_unanswered_scope', 'watched');
       const clauses = [];
       const params = [];
+      if (!includeUnanswered || unansweredScope !== 'all') {
+        clauses.push("NOT (event_type IN ('alert_created', 'alert_replied') AND target_person LIKE 'Unanswered >%')");
+      }
       if (eventType && eventType !== 'all') {
         clauses.push('event_type = ?');
         params.push(eventType);
@@ -2407,11 +3464,27 @@ module.exports = {
 
       const rows = db.prepare(sql).all(...params);
       const { fastDisplayName, fastResolveMention, fastMentionPhone } = createFastResolver();
-      return rows.map(r => ({
-        ...r,
-        chat_name: r.chat_jid ? fastDisplayName(r.chat_jid, r.chat_name) : (r.chat_name || ''),
-        summary: resolveMentionText(r.summary || '', fastResolveMention, fastMentionPhone)
-      }));
+      const owner = getOwnerInfo();
+      const ownerName = (owner.name && owner.name.trim()) || (owner.phone ? formatPhoneNumber(owner.phone) : 'Me');
+      return rows.map(r => {
+        const resolvedChatName = r.chat_jid ? fastDisplayName(r.chat_jid, r.chat_name) : (r.chat_name || '');
+        const isOwnerActor = Boolean(
+          r.actor === 'Admin (Dashboard)' ||
+          r.actor === 'Me (Admin)' ||
+          r.actor === 'Me'
+        );
+        const resolvedActor = isOwnerActor
+          ? ownerName
+          : (r.chat_jid && !r.chat_jid.endsWith('@g.us') && resolvedChatName)
+            ? resolvedChatName
+            : r.actor;
+        return {
+          ...r,
+          chat_name: resolvedChatName,
+          actor: resolvedActor,
+          summary: resolveMentionText(r.summary || '', fastResolveMention, fastMentionPhone)
+        };
+      });
     } catch (e) {
       console.error('[DB] getAuditLogs error:', e);
       return [];
@@ -2420,6 +3493,11 @@ module.exports = {
   getAuditCounts: () => {
     try {
       module.exports.seedAuditLogsIfEmpty();
+      const includeUnanswered = module.exports.getSetting('alert_unanswered_enabled', '1') !== '0';
+      const unansweredScope = module.exports.getSetting('alert_unanswered_scope', 'watched');
+      const scopeExclusion = (!includeUnanswered || unansweredScope !== 'all')
+        ? "WHERE NOT (event_type IN ('alert_created', 'alert_replied') AND target_person LIKE 'Unanswered >%')"
+        : '';
       const row = db.prepare(`
         SELECT
           COUNT(*) as total,
@@ -2427,6 +3505,7 @@ module.exports = {
           SUM(CASE WHEN event_type = 'alert_created' THEN 1 ELSE 0 END) as alertsCreated,
           SUM(CASE WHEN event_type = 'alert_replied' THEN 1 ELSE 0 END) as alertsReplied
         FROM audit_logs
+        ${scopeExclusion}
       `).get();
       return {
         total: row?.total || 0,
@@ -2523,6 +3602,19 @@ module.exports = {
     };
   },
   getStats: () => {
+    if (!db) {
+      return {
+        messagesSynced: 0,
+        activeRules: 0,
+        autoRepliesToday: 0,
+        deliveryRate: '100%',
+        weeklyActivity: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({
+          day,
+          count: 0,
+          heightPercent: 4
+        }))
+      };
+    }
     const scope = module.exports.getChatScope();
     const scopeSql = scope === 'groups'
       ? "chat_jid LIKE '%@g.us'"
