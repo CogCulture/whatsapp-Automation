@@ -783,7 +783,7 @@ async function initBaileys() {
           chatsCount: totalChats,
           messagesCount: totalMsgs,
           lastSyncedAt: Date.now(),
-          message: `Synced ${totalChats} chats & ${totalMsgs.toLocaleString()} messages`
+          message: `Synced ${totalChats} chats · ${totalMsgs.toLocaleString()} messages`
         };
         if (!isOnDemand) {
           db.addSyncLog({
@@ -1625,6 +1625,145 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(400);
       res.end(JSON.stringify({ error: 'Socket not connected' }));
+    } else if (pathname === '/api/group-info' && req.method === 'GET') {
+      if (!isAuthenticated()) {
+        res.writeHead(401);
+        res.end(JSON.stringify({ error: 'Not authenticated' }));
+        return;
+      }
+      const jid = (url.searchParams.get('jid') || '').trim();
+      if (!jid || !jid.endsWith('@g.us')) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ error: 'Valid group JID is required' }));
+        return;
+      }
+
+      const normalizeParticipantJid = (raw) => (
+        baileys?.jidNormalizedUser
+          ? baileys.jidNormalizedUser(raw)
+          : String(raw || '').replace(/:\d+(?=@)/, '')
+      );
+      const ownerInfo = db.getOwnerInfo();
+      const myPhone = (connectedPhone || ownerInfo?.phone || '').replace(/\D/g, '');
+      const myLid = (ownerInfo?.lid || (sock?.user?.lid ? normalizeParticipantJid(sock.user.lid).split('@')[0] : '')).replace(/\D/g, '');
+
+      const hasCachedAvatar = (candidateJid) => {
+        const f = candidateJid ? avatarFile(candidateJid) : null;
+        return Boolean(f && fs.existsSync(f));
+      };
+
+      let meta = null;
+      let cached = false;
+      if (sock && connectionState === 'connected') {
+        try {
+          meta = await sock.groupMetadata(jid);
+        } catch (e) {
+          meta = null;
+        }
+      }
+
+      if (meta && Array.isArray(meta.participants)) {
+        if (meta.subject) db.updateGroupName(jid, meta.subject);
+        const batch = meta.participants
+          .filter(p => p && p.id)
+          .map(p => ({
+            jid: p.id,
+            name: p.name || null,
+            notify: p.notify || null,
+            phone: p.phoneNumber || (p.id.endsWith('@s.whatsapp.net') ? p.id.split('@')[0] : null),
+            lid: p.lid || (p.id.endsWith('@lid') ? p.id.split('@')[0] : null)
+          }));
+        if (batch.length > 0) db.saveContactsBatch(batch);
+        db.saveGroupAdmins(jid, meta.participants);
+
+        const roleRank = (role) => (role === 'superadmin' ? 0 : role === 'admin' ? 1 : 2);
+        const participants = meta.participants
+          .filter(p => p && p.id)
+          .map(p => {
+            const pJid = normalizeParticipantJid(p.id);
+            let phone = p.phoneNumber ? String(p.phoneNumber).replace(/\D/g, '') : '';
+            if (!phone && pJid.endsWith('@s.whatsapp.net')) {
+              phone = pJid.split('@')[0].replace(/\D/g, '');
+            }
+            if (!phone) {
+              const resolved = db.resolveLidToPhone(pJid);
+              if (resolved && resolved.endsWith('@s.whatsapp.net')) {
+                phone = resolved.split('@')[0].replace(/\D/g, '');
+              }
+            }
+            const lid = p.lid
+              ? String(p.lid).split('@')[0].replace(/\D/g, '')
+              : (pJid.endsWith('@lid') ? pJid.split('@')[0].replace(/\D/g, '') : '');
+            const avatarJid = phone ? `${phone}@s.whatsapp.net` : pJid;
+            const isYou = Boolean((myPhone && phone === myPhone) || (myLid && lid === myLid));
+            const rawFallback = p.name || p.notify || null;
+            let name = db.getDisplayName(avatarJid, rawFallback);
+            if ((!name || name === 'WhatsApp User' || name.startsWith('+')) && pJid !== avatarJid) {
+              const altName = db.getDisplayName(pJid, rawFallback);
+              if (altName && altName !== 'WhatsApp User') name = altName;
+            }
+            return {
+              jid: pJid,
+              avatarJid,
+              avatar_ver: hasCachedAvatar(avatarJid) || hasCachedAvatar(pJid) ? 1 : 0,
+              phone: phone || null,
+              name: name || phone || 'WhatsApp User',
+              role: p.admin === 'superadmin' || p.admin === 'admin' ? p.admin : null,
+              isYou
+            };
+          })
+          .sort((a, b) => {
+            const r = roleRank(a.role) - roleRank(b.role);
+            if (r !== 0) return r;
+            if (a.isYou !== b.isYou) return a.isYou ? -1 : 1;
+            return String(a.name || '').localeCompare(String(b.name || ''));
+          });
+
+        res.writeHead(200);
+        res.end(JSON.stringify({
+          jid,
+          subject: meta.subject || '',
+          desc: meta.desc || '',
+          creation: meta.creation || null,
+          owner: meta.owner ? normalizeParticipantJid(meta.owner) : null,
+          size: typeof meta.size === 'number' ? meta.size : participants.length,
+          participants,
+          cached: false
+        }));
+        return;
+      }
+
+      // Fallback to cached admins when socket is offline or groupMetadata failed
+      cached = true;
+      const chatRow = db.db ? db.db.prepare('SELECT name FROM chats WHERE jid = ?').get(jid) : null;
+      const cachedAdmins = db.getGroupAdmins(jid);
+      const participants = cachedAdmins.map(a => {
+        const pJid = a.participant_jid;
+        const phone = a.phone ? String(a.phone).replace(/\D/g, '') : '';
+        const avatarJid = phone ? `${phone}@s.whatsapp.net` : pJid;
+        const isYou = Boolean((myPhone && phone === myPhone) || (myLid && a.lid === myLid));
+        return {
+          jid: pJid,
+          avatarJid,
+          avatar_ver: hasCachedAvatar(avatarJid) || hasCachedAvatar(pJid) ? 1 : 0,
+          phone: phone || null,
+          name: db.getDisplayName(avatarJid, null) || phone || 'WhatsApp User',
+          role: a.role || 'admin',
+          isYou
+        };
+      });
+
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        jid,
+        subject: chatRow?.name || '',
+        desc: '',
+        creation: null,
+        owner: null,
+        size: participants.length,
+        participants,
+        cached
+      }));
     } else if (pathname === '/api/chats') {
       if (!isAuthenticated()) {
         res.writeHead(200);

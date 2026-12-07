@@ -3519,10 +3519,20 @@ module.exports = {
   },
   addSyncLog: ({ scope, chatsCount, messagesCount, message }) => {
     try {
+      const normScope = scope || 'all';
+      const normChats = chatsCount || 0;
+      const normMsgs = messagesCount || 0;
+      const normMsg = message || '';
+      const now = Date.now();
+      const latest = db.prepare('SELECT id, scope, chats_count, messages_count FROM sync_logs ORDER BY created_at DESC LIMIT 1').get();
+      if (latest && latest.scope === normScope && latest.chats_count === normChats && latest.messages_count === normMsgs) {
+        db.prepare('UPDATE sync_logs SET message = ?, created_at = ? WHERE id = ?').run(normMsg, now, latest.id);
+        return;
+      }
       db.prepare(`
         INSERT INTO sync_logs (scope, chats_count, messages_count, message, created_at)
         VALUES (?, ?, ?, ?, ?)
-      `).run(scope || 'all', chatsCount || 0, messagesCount || 0, message || '', Date.now());
+      `).run(normScope, normChats, normMsgs, normMsg, now);
     } catch (e) {
       console.error('[DB] addSyncLog error:', e);
     }

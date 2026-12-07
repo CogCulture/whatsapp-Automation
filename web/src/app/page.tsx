@@ -1144,6 +1144,30 @@ export default function Home() {
 
   // Group admins cache (for Group Admin mention filter) & Custom @Mention Modal
   const [groupAdminsMap, setGroupAdminsMap] = useState<Record<string, Array<{ participant_jid: string; phone?: string | null; lid?: string | null; role?: string; name?: string | null }>>>({});
+  const [showGroupInfo, setShowGroupInfo] = useState(false);
+  const [groupInfoLoading, setGroupInfoLoading] = useState(false);
+  const [groupInfoError, setGroupInfoError] = useState('');
+  const [groupInfoData, setGroupInfoData] = useState<{
+    jid: string;
+    subject: string;
+    desc: string;
+    creation: number | null;
+    owner: string | null;
+    size: number;
+    cached?: boolean;
+    participants: Array<{
+      jid: string;
+      avatarJid: string;
+      avatar_ver: number;
+      phone: string | null;
+      name: string;
+      role: 'admin' | 'superadmin' | null;
+      isYou: boolean;
+    }>;
+  } | null>(null);
+  const [showGroupMemberSearch, setShowGroupMemberSearch] = useState(false);
+  const [groupMemberQuery, setGroupMemberQuery] = useState('');
+  const groupMemberSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [mentionModalTarget, setMentionModalTarget] = useState<'create' | 'edit' | null>(null);
   const [mentionModalDraft, setMentionModalDraft] = useState<CustomMentionTarget[]>([]);
   const [mentionModalContactPick, setMentionModalContactPick] = useState('');
@@ -1478,6 +1502,11 @@ export default function Home() {
     setWatchedPeople([]);
     setContactSuggestions([]);
     setGroupAdminsMap({});
+    setShowGroupInfo(false);
+    setGroupInfoData(null);
+    setGroupInfoError('');
+    setShowGroupMemberSearch(false);
+    setGroupMemberQuery('');
     setAlerts([]);
     setAlertCounts({ total: 0, pending: 0, replied: 0 });
     setAuditLogs([]);
@@ -1914,6 +1943,13 @@ export default function Home() {
     setReplyingToMsg(null);
     setActiveMessageMenuId(null);
     setInboxSendError('');
+    if (selectedChatJidRef.current !== chatJid) {
+      setShowGroupInfo(false);
+      setGroupInfoData(null);
+      setGroupInfoError('');
+      setShowGroupMemberSearch(false);
+      setGroupMemberQuery('');
+    }
 
     // If chat is already selected, don't re-clear or show spinner (unless targetMsgId isn't loaded yet)
     if (selectedChatJid === chatJid && messages.length > 0 && (!targetMsgId || messages.some(m => m.id === targetMsgId))) {
@@ -3976,34 +4012,73 @@ export default function Home() {
               </div>
 
               <div className="card" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-                <div style={{ fontWeight: 700, fontSize: '14px', marginBottom: '6px' }}>Recent triggers</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                  <div style={{ fontWeight: 700, fontSize: '14px' }}>Applied rules</div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('automations')}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      color: '#0B875B',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Manage
+                  </button>
+                </div>
                 <div style={{ overflowY: 'auto', flex: 1 }}>
-                  {triggerLogs.length === 0 ? (
-                    <div className="mut" style={{ textAlign: 'center', marginTop: '60px' }}>
-                      No automated triggers recorded yet.<br />Matches will appear here as incoming messages trigger rules.
-                    </div>
-                  ) : (
-                    triggerLogs.map((log, index) => (
-                      <div className="li" key={log.id || index}>
-                        <div className="av">
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
-                          </svg>
+                  {(() => {
+                    const activeRules = rules.filter(r => r.enabled === 1);
+                    if (activeRules.length === 0) {
+                      return (
+                        <div className="mut" style={{ textAlign: 'center', marginTop: '60px' }}>
+                          No active rules applied yet.<br />Enable or create a rule in Rules to monitor chats.
                         </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {log.contact_name || log.chat_jid}
+                      );
+                    }
+                    return activeRules.map((rule) => {
+                      const summary = ruleSummaries.find(s => s.rule.id === rule.id);
+                      const totalMatches = summary ? summary.total_matches : 0;
+                      const totalChats = summary ? summary.total_chats : 0;
+                      const keywords = rule.keyword ? rule.keyword.split(',').map(k => k.trim()).filter(Boolean) : [];
+                      const detailParts = [
+                        keywords.length > 0 ? keywords.slice(0, 3).join(', ') + (keywords.length > 3 ? ` +${keywords.length - 3}` : '') : null,
+                        rule.target_chats && rule.target_chats.length > 0 ? `${rule.target_chats.length} chat${rule.target_chats.length === 1 ? '' : 's'}` : rule.condition || 'All chats',
+                        totalMatches > 0 ? `${totalMatches} match${totalMatches === 1 ? '' : 'es'} in ${totalChats} chat${totalChats === 1 ? '' : 's'}` : 'No matches yet'
+                      ].filter(Boolean);
+
+                      return (
+                        <div
+                          className="li"
+                          key={rule.id}
+                          onClick={() => setTab('automations')}
+                          style={{ cursor: 'pointer' }}
+                          title="Open in Rules"
+                        >
+                          <div className="av">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+                            </svg>
                           </div>
-                          <div className="mut" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {log.action_taken || log.rule_name}
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {rule.name}
+                            </div>
+                            <div className="mut" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {detailParts.join(' · ')}
+                            </div>
                           </div>
+                          <span className="pill pill-connected" style={{ fontSize: '10px', padding: '2px 7px', flexShrink: 0 }}>
+                            Active
+                          </span>
                         </div>
-                        <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
-                          {Math.max(1, Math.round((Date.now() - (log.created_at || Date.now())) / 60000))}m
-                        </span>
-                      </div>
-                    ))
-                  )}
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>
@@ -4370,7 +4445,57 @@ export default function Home() {
                       alignItems: 'center',
                       flexShrink: 0
                     }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <div
+                        role={isChatGroup ? 'button' : undefined}
+                        tabIndex={isChatGroup ? 0 : undefined}
+                        title={isChatGroup ? 'Click to view group info & members' : undefined}
+                        onClick={isChatGroup ? () => {
+                          const targetJid = selectedChat.jid;
+                          setShowGroupInfo(true);
+                          setShowGroupMemberSearch(false);
+                          setGroupMemberQuery('');
+                          setGroupInfoError('');
+                          setGroupInfoLoading(true);
+                          fetch(`${API_BASE}/api/group-info?jid=${encodeURIComponent(targetJid)}`)
+                            .then(async (r) => {
+                              const data = await r.json();
+                              if (!r.ok) throw new Error(data?.error || 'Failed to load group info');
+                              return data;
+                            })
+                            .then((data) => {
+                              if (selectedChatJidRef.current === targetJid) {
+                                setGroupInfoData(data);
+                              }
+                            })
+                            .catch((err) => {
+                              if (selectedChatJidRef.current === targetJid) {
+                                setGroupInfoError(err?.message || 'Failed to load group info');
+                              }
+                            })
+                            .finally(() => {
+                              if (selectedChatJidRef.current === targetJid) {
+                                setGroupInfoLoading(false);
+                              }
+                            });
+                        } : undefined}
+                        onKeyDown={isChatGroup ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            (e.currentTarget as HTMLDivElement).click();
+                          }
+                        } : undefined}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                          cursor: isChatGroup ? 'pointer' : 'default',
+                          borderRadius: '8px',
+                          padding: isChatGroup ? '2px 6px 2px 2px' : 0,
+                          margin: isChatGroup ? '-2px -6px -2px -2px' : 0,
+                          transition: 'background 0.15s ease',
+                          minWidth: 0
+                        }}
+                      >
                         <Avatar
                           jid={selectedChat.jid}
                           initials={getInitials(selectedChat.name || 'W')}
@@ -4378,9 +4503,16 @@ export default function Home() {
                           version={selectedChat.avatar_ver}
                           size={32}
                         />
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span style={{ fontWeight: 700, fontSize: '15px', color: isDarkChat ? '#E9EDEF' : '#0F172A' }}>
+                            <span style={{
+                              fontWeight: 700,
+                              fontSize: '15px',
+                              color: isDarkChat ? '#E9EDEF' : '#0F172A',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}>
                               {selectedChat.name || (isChatGroup ? 'Group Chat' : selectedChat.jid)}
                             </span>
                             {isChatGroup && (
@@ -4391,14 +4523,15 @@ export default function Home() {
                                 fontWeight: 700,
                                 padding: '2px 6px',
                                 borderRadius: '4px',
-                                textTransform: 'uppercase'
+                                textTransform: 'uppercase',
+                                flexShrink: 0
                               }}>
                                 Group
                               </span>
                             )}
                           </div>
                           <div className="mut" style={{ fontSize: '11px', marginTop: '1px', color: isDarkChat ? '#8696A0' : undefined }}>
-                            {isChatGroup ? 'WhatsApp Group Conversation' : (selectedChat.display_jid || 'Direct Contact')}
+                            {isChatGroup ? 'Click group name for members & admins' : (selectedChat.display_jid || 'Direct Contact')}
                           </div>
                         </div>
                       </div>
@@ -5171,6 +5304,376 @@ export default function Home() {
                       </div>
                     </div>
                     </div>
+
+                    {/* WhatsApp-style Group Info Overlay covering the main chat window */}
+                    {isChatGroup && showGroupInfo && (() => {
+                      const participants = groupInfoData?.participants || [];
+                      const q = groupMemberQuery.trim().toLowerCase();
+                      const filteredMembers = q
+                        ? participants.filter((m) => {
+                            const nameMatch = (m.name || '').toLowerCase().includes(q);
+                            const phoneMatch = (m.phone || '').toLowerCase().includes(q) || formatPhoneNumber(m.phone).toLowerCase().includes(q);
+                            const roleMatch = (m.role === 'superadmin' || m.role === 'admin') && 'admin'.includes(q);
+                            const youMatch = m.isYou && 'you'.includes(q);
+                            return nameMatch || phoneMatch || roleMatch || youMatch;
+                          })
+                        : participants;
+                      const adminCount = participants.filter((m) => m.role === 'admin' || m.role === 'superadmin').length;
+                      const memberTotal = groupInfoData?.size ?? participants.length;
+                      const createdStr = groupInfoData?.creation
+                        ? new Date(groupInfoData.creation * 1000).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+                        : null;
+
+                      return (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            zIndex: 60,
+                            background: isDarkChat ? '#0B141A' : '#F0F2F5',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            overflow: 'hidden'
+                          }}
+                        >
+                          {/* Top Bar */}
+                          <div
+                            style={{
+                              padding: '12px 16px',
+                              background: isDarkChat ? '#202C33' : '#FFFFFF',
+                              borderBottom: `1px solid ${isDarkChat ? '#2A3942' : '#E2E8F0'}`,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexShrink: 0
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                              <button
+                                type="button"
+                                onClick={() => setShowGroupInfo(false)}
+                                title="Back to chat"
+                                style={{
+                                  width: '32px',
+                                  height: '32px',
+                                  borderRadius: '50%',
+                                  border: 'none',
+                                  background: isDarkChat ? '#2A3942' : '#F1F5F9',
+                                  color: isDarkChat ? '#E9EDEF' : '#0F172A',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                                  <line x1="19" y1="12" x2="5" y2="12" />
+                                  <polyline points="12 19 5 12 12 5" />
+                                </svg>
+                              </button>
+                              <span style={{ fontSize: '15px', fontWeight: 700, color: isDarkChat ? '#E9EDEF' : '#0F172A' }}>
+                                Group info
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setShowGroupInfo(false)}
+                              title="Close"
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '50%',
+                                border: 'none',
+                                background: 'transparent',
+                                color: isDarkChat ? '#AEBAC1' : '#64748B',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                fontSize: '18px'
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+
+                          {/* Scrollable Group Info Content */}
+                          <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '20px' }}>
+                            {/* Hero Card */}
+                            <div
+                              style={{
+                                background: isDarkChat ? '#111B21' : '#FFFFFF',
+                                borderBottom: `1px solid ${isDarkChat ? '#222E35' : '#E2E8F0'}`,
+                                padding: '24px 20px 20px 20px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                textAlign: 'center',
+                                gap: '10px'
+                              }}
+                            >
+                              <Avatar
+                                jid={selectedChat.jid}
+                                initials={getInitials(groupInfoData?.subject || selectedChat.name || 'G')}
+                                isGroup={true}
+                                version={selectedChat.avatar_ver}
+                                size={88}
+                              />
+                              <div style={{ fontSize: '19px', fontWeight: 700, color: isDarkChat ? '#E9EDEF' : '#0F172A', wordBreak: 'break-word' }}>
+                                {groupInfoData?.subject || selectedChat.name || 'Group Chat'}
+                              </div>
+                              <div style={{ fontSize: '13px', color: isDarkChat ? '#8696A0' : '#64748B', fontWeight: 500 }}>
+                                Group · {groupInfoLoading && !groupInfoData ? 'Loading members…' : `${memberTotal} ${memberTotal === 1 ? 'member' : 'members'}`}
+                                {adminCount > 0 ? ` · ${adminCount} ${adminCount === 1 ? 'admin' : 'admins'}` : ''}
+                              </div>
+                              {createdStr && (
+                                <div style={{ fontSize: '11.5px', color: isDarkChat ? '#667781' : '#94A3B8' }}>
+                                  Created {createdStr}
+                                </div>
+                              )}
+                              {groupInfoData?.cached && (
+                                <div style={{
+                                  fontSize: '11px',
+                                  padding: '4px 10px',
+                                  borderRadius: '6px',
+                                  background: isDarkChat ? '#2A2210' : '#FEF3C7',
+                                  color: isDarkChat ? '#FCD34D' : '#92400E'
+                                }}>
+                                  WhatsApp offline — showing cached admins only
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Description Card */}
+                            {groupInfoData?.desc && (
+                              <div
+                                style={{
+                                  background: isDarkChat ? '#111B21' : '#FFFFFF',
+                                  borderTop: `1px solid ${isDarkChat ? '#222E35' : '#E2E8F0'}`,
+                                  borderBottom: `1px solid ${isDarkChat ? '#222E35' : '#E2E8F0'}`,
+                                  padding: '14px 20px'
+                                }}
+                              >
+                                <div style={{ fontSize: '12px', fontWeight: 600, color: isDarkChat ? '#8696A0' : '#64748B', marginBottom: '6px' }}>
+                                  Description
+                                </div>
+                                <div style={{
+                                  fontSize: '13.5px',
+                                  lineHeight: 1.5,
+                                  color: isDarkChat ? '#E9EDEF' : '#1E293B',
+                                  whiteSpace: 'pre-wrap',
+                                  wordBreak: 'break-word'
+                                }}>
+                                  {groupInfoData.desc}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Members Card with Search Button */}
+                            <div
+                              style={{
+                                background: isDarkChat ? '#111B21' : '#FFFFFF',
+                                borderTop: `1px solid ${isDarkChat ? '#222E35' : '#E2E8F0'}`,
+                                borderBottom: `1px solid ${isDarkChat ? '#222E35' : '#E2E8F0'}`,
+                                display: 'flex',
+                                flexDirection: 'column'
+                              }}
+                            >
+                              <div
+                                style={{
+                                  padding: '12px 20px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '10px',
+                                  borderBottom: showGroupMemberSearch ? `1px solid ${isDarkChat ? '#222E35' : '#F1F5F9'}` : 'none'
+                                }}
+                              >
+                                <span style={{ fontSize: '13px', fontWeight: 600, color: isDarkChat ? '#8696A0' : '#475569' }}>
+                                  {groupMemberQuery.trim()
+                                    ? `${filteredMembers.length} of ${participants.length} members`
+                                    : `${memberTotal} ${memberTotal === 1 ? 'member' : 'members'}`}
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Search members"
+                                  onClick={() => {
+                                    setShowGroupMemberSearch((prev) => {
+                                      const next = !prev;
+                                      if (!next) setGroupMemberQuery('');
+                                      else setTimeout(() => groupMemberSearchInputRef.current?.focus(), 20);
+                                      return next;
+                                    });
+                                  }}
+                                  style={{
+                                    width: '32px',
+                                    height: '32px',
+                                    borderRadius: '50%',
+                                    border: 'none',
+                                    background: showGroupMemberSearch
+                                      ? (isDarkChat ? '#2A3942' : '#DCFCE7')
+                                      : (isDarkChat ? '#202C33' : '#F1F5F9'),
+                                    color: showGroupMemberSearch
+                                      ? (isDarkChat ? '#25D366' : '#15803D')
+                                      : (isDarkChat ? '#AEBAC1' : '#475569'),
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                                    <circle cx="11" cy="11" r="8" />
+                                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                  </svg>
+                                </button>
+                              </div>
+
+                              {showGroupMemberSearch && (
+                                <div style={{ padding: '8px 20px 12px 20px' }}>
+                                  <div style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    background: isDarkChat ? '#202C33' : '#F1F5F9',
+                                    border: `1px solid ${isDarkChat ? '#2A3942' : '#CBD5E1'}`,
+                                    borderRadius: '8px',
+                                    padding: '6px 10px'
+                                  }}>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={isDarkChat ? '#8696A0' : '#64748B'} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                      <circle cx="11" cy="11" r="8" />
+                                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                    </svg>
+                                    <input
+                                      ref={groupMemberSearchInputRef}
+                                      type="text"
+                                      value={groupMemberQuery}
+                                      onChange={(e) => setGroupMemberQuery(e.target.value)}
+                                      placeholder="Search member name, phone, or admin…"
+                                      style={{
+                                        flex: 1,
+                                        border: 'none',
+                                        outline: 'none',
+                                        background: 'transparent',
+                                        fontSize: '13px',
+                                        color: isDarkChat ? '#E9EDEF' : '#0F172A'
+                                      }}
+                                    />
+                                    {groupMemberQuery && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setGroupMemberQuery('')}
+                                        style={{
+                                          border: 'none',
+                                          background: 'transparent',
+                                          cursor: 'pointer',
+                                          color: isDarkChat ? '#8696A0' : '#64748B',
+                                          fontSize: '13px',
+                                          padding: '0 2px'
+                                        }}
+                                        title="Clear search"
+                                      >
+                                        ✕
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {groupInfoLoading ? (
+                                <div style={{ padding: '28px 20px', textAlign: 'center', color: isDarkChat ? '#8696A0' : '#64748B', fontSize: '13px' }}>
+                                  Loading group members…
+                                </div>
+                              ) : groupInfoError ? (
+                                <div style={{ padding: '24px 20px', textAlign: 'center', color: '#EF4444', fontSize: '13px' }}>
+                                  {groupInfoError}
+                                </div>
+                              ) : filteredMembers.length === 0 ? (
+                                <div style={{ padding: '24px 20px', textAlign: 'center', color: isDarkChat ? '#8696A0' : '#64748B', fontSize: '13px' }}>
+                                  {groupMemberQuery.trim() ? 'No matching members found' : 'No member details available'}
+                                </div>
+                              ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                  {filteredMembers.map((member) => {
+                                    const formattedPhone = member.phone ? formatPhoneNumber(member.phone) : '';
+                                    const primaryLabel = member.isYou ? 'You' : (member.name || formattedPhone || 'WhatsApp User');
+                                    const showPhoneSub = Boolean(
+                                      formattedPhone &&
+                                      !primaryLabel.replace(/\s+/g, '').includes(formattedPhone.replace(/\s+/g, ''))
+                                    );
+                                    const isAdmin = member.role === 'admin' || member.role === 'superadmin';
+
+                                    return (
+                                      <div
+                                        key={member.jid}
+                                        style={{
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'space-between',
+                                          gap: '12px',
+                                          padding: '10px 20px',
+                                          borderTop: `1px solid ${isDarkChat ? '#1F2C33' : '#F1F5F9'}`
+                                        }}
+                                      >
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
+                                          <Avatar
+                                            jid={member.avatarJid}
+                                            initials={getInitials(primaryLabel)}
+                                            isGroup={false}
+                                            version={member.avatar_ver}
+                                            size={38}
+                                          />
+                                          <div style={{ minWidth: 0, flex: 1 }}>
+                                            <div style={{
+                                              fontSize: '14px',
+                                              fontWeight: 600,
+                                              color: isDarkChat ? '#E9EDEF' : '#0F172A',
+                                              overflow: 'hidden',
+                                              textOverflow: 'ellipsis',
+                                              whiteSpace: 'nowrap'
+                                            }}>
+                                              {primaryLabel}
+                                            </div>
+                                            {showPhoneSub && (
+                                              <div style={{
+                                                fontSize: '12px',
+                                                color: isDarkChat ? '#8696A0' : '#64748B',
+                                                marginTop: '1px'
+                                              }}>
+                                                {formattedPhone}
+                                              </div>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        {isAdmin && (
+                                          <span
+                                            style={{
+                                              fontSize: '11px',
+                                              fontWeight: 600,
+                                              padding: '2px 8px',
+                                              borderRadius: '6px',
+                                              flexShrink: 0,
+                                              background: isDarkChat ? '#103529' : '#DCFCE7',
+                                              color: isDarkChat ? '#25D366' : '#15803D',
+                                              border: `1px solid ${isDarkChat ? '#1D5240' : '#BBF7D0'}`
+                                            }}
+                                            title={member.role === 'superadmin' ? 'Group Creator & Admin' : 'Group Admin'}
+                                          >
+                                            Group Admin
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </>
                 ) : (
                   <div
@@ -7432,33 +7935,45 @@ export default function Home() {
                     {syncStatus.lastSyncedAt ? ` (${formatMessageTime(syncStatus.lastSyncedAt)})` : ''}. Click Sync Now to record a new entry.
                   </div>
                 ) : (
-                  syncHistory.map(item => (
-                    <div
-                      key={item.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        padding: '9px 12px',
-                        borderRadius: '12px',
-                        border: '1px solid #E1EBE5',
-                        background: '#F8FBF9'
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '12px', fontWeight: 600, color: '#0B1F1A' }}>
-                          {item.message || `Synced ${item.chats_count} chats · ${item.messages_count} messages`}
+                  syncHistory.map(item => {
+                    const dateLabel = formatChatListTime(item.created_at);
+                    const timeLabel = formatMessageTime(item.created_at);
+                    const formattedWhen =
+                      dateLabel && timeLabel && dateLabel === timeLabel
+                        ? `Today · ${timeLabel}`
+                        : [dateLabel, timeLabel].filter(Boolean).join(' · ');
+                    const displayMessage = (
+                      item.message || `Synced ${item.chats_count} chats · ${item.messages_count} messages`
+                    ).replace(/\s+&\s+/g, ' · ');
+
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          padding: '9px 12px',
+                          borderRadius: '12px',
+                          border: '1px solid #E1EBE5',
+                          background: '#F8FBF9'
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '12px', fontWeight: 600, color: '#0B1F1A' }}>
+                            {displayMessage}
+                          </div>
+                          <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
+                            Scope: {item.scope === 'groups' ? 'Group chats only' : item.scope === 'direct' ? 'One-on-one only' : 'All chats'}
+                          </div>
                         </div>
-                        <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
-                          Scope: {item.scope === 'groups' ? 'Group chats only' : item.scope === 'direct' ? 'One-on-one only' : 'All chats'}
-                        </div>
+                        <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
+                          {formattedWhen}
+                        </span>
                       </div>
-                      <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
-                        {formatChatListTime(item.created_at)} · {formatMessageTime(item.created_at)}
-                      </span>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
