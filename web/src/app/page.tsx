@@ -26,13 +26,24 @@ const CHAT_SCOPE_OPTIONS: ReadonlyArray<{ id: ChatScope; title: string; desc: st
 interface WeeklyDay {
   day: string;
   count: number;
+  incoming?: number;
+  outgoing?: number;
   heightPercent: number;
 }
 
 interface Stats {
   messagesSynced: number;
+  messagesToday?: number;
+  incomingToday?: number;
+  outgoingToday?: number;
+  incomingTotal?: number;
+  outgoingTotal?: number;
+  mediaCount?: number;
   activeRules: number;
+  totalRules?: number;
   autoRepliesToday: number;
+  ruleTriggersToday?: number;
+  autoRepliesEnabled?: boolean;
   deliveryRate: string;
   weeklyActivity?: WeeklyDay[];
 }
@@ -333,15 +344,16 @@ function ImageMediaPreview({
 }) {
   const [failed, setFailed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const hasValidId = Boolean(message.id && String(message.id).trim());
   const filename = encodeURIComponent(meta.fileName);
-  const mediaUrl = `${apiBase}/api/media/${encodeURIComponent(message.id)}?filename=${filename}`;
-  const downloadUrl = `${mediaUrl}&download=1`;
+  const mediaUrl = hasValidId ? `${apiBase}/api/media/${encodeURIComponent(message.id)}?filename=${filename}` : '';
+  const downloadUrl = mediaUrl ? `${mediaUrl}&download=1` : '';
 
   useEffect(() => {
     setFailed(false);
   }, [mediaUrl]);
 
-  if (failed) {
+  if (failed || !hasValidId) {
     return <DocumentMediaCard message={message} meta={meta} apiBase={apiBase} isDark={isDark} />;
   }
 
@@ -870,7 +882,8 @@ function Avatar({
     setFailed(false);
   }, [jid]);
 
-  const src = jid ? `${API_BASE}/api/avatar/${encodeURIComponent(jid)}?v=${version || 0}` : null;
+  const validAvatarJid = Boolean(jid && /@(s\.whatsapp\.net|lid|g\.us|broadcast|hosted|hosted\.lid|newsletter)$/.test(jid));
+  const src = validAvatarJid && jid ? `${API_BASE}/api/avatar/${encodeURIComponent(jid)}?v=${version || 0}` : null;
   // avatar_ver is only set once a DP was cached, so skip the request (and its 404 noise) otherwise
   const showImage = Boolean(src) && !failed && (forceLoad || (version || 0) > 0);
 
@@ -883,9 +896,9 @@ function Avatar({
         flexShrink: 0,
         position: 'relative',
         overflow: 'hidden',
-        background: isGroup ? '#E0F2FE' : '#E9F5EF',
-        border: isGroup ? '1.5px solid #BAE6FD' : '1px solid #D1E7DD',
-        color: isGroup ? '#0284C7' : '#06241D',
+        background: isGroup ? '#E0F2FE' : '#D9FDD3',
+        border: isGroup ? '1.5px solid #BAE6FD' : '1px solid #B7E4C7',
+        color: isGroup ? '#0284C7' : '#008069',
         fontWeight: 700,
         fontSize: Math.max(11, Math.round(size * 0.36)),
         display: 'flex',
@@ -970,17 +983,26 @@ export default function Home() {
 
   const [stats, setStats] = useState<Stats>({
     messagesSynced: 0,
+    messagesToday: 0,
+    incomingToday: 0,
+    outgoingToday: 0,
+    incomingTotal: 0,
+    outgoingTotal: 0,
+    mediaCount: 0,
     activeRules: 0,
+    totalRules: 0,
     autoRepliesToday: 0,
+    ruleTriggersToday: 0,
+    autoRepliesEnabled: true,
     deliveryRate: '100%',
     weeklyActivity: [
-      { day: 'Mon', count: 0, heightPercent: 4 },
-      { day: 'Tue', count: 0, heightPercent: 4 },
-      { day: 'Wed', count: 0, heightPercent: 4 },
-      { day: 'Thu', count: 0, heightPercent: 4 },
-      { day: 'Fri', count: 0, heightPercent: 4 },
-      { day: 'Sat', count: 0, heightPercent: 4 },
-      { day: 'Sun', count: 0, heightPercent: 4 },
+      { day: 'Mon', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
+      { day: 'Tue', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
+      { day: 'Wed', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
+      { day: 'Thu', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
+      { day: 'Fri', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
+      { day: 'Sat', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
+      { day: 'Sun', count: 0, incoming: 0, outgoing: 0, heightPercent: 4 },
     ]
   });
 
@@ -993,6 +1015,10 @@ export default function Home() {
     selectedChatJidRef.current = selectedChatJid;
   }, [selectedChatJid]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const messagesCountRef = useRef<number>(0);
+  useEffect(() => {
+    messagesCountRef.current = messages.length;
+  }, [messages.length]);
   const [chatSearch, setChatSearch] = useState('');
   const [replyText, setReplyText] = useState('');
   const [replyingToMsg, setReplyingToMsg] = useState<Message | null>(null);
@@ -1044,6 +1070,10 @@ export default function Home() {
   const matchedMsgRefsMap = React.useRef<Map<string, HTMLDivElement | null>>(new Map());
   const pendingTargetScrollRef = useRef<string | null>(null);
   const [targetHighlightMsgId, setTargetHighlightMsgId] = useState<string | null>(null);
+  const [scrollRequestNonce, setScrollRequestNonce] = useState<number>(0);
+  const [ruleJumpDatePill, setRuleJumpDatePill] = useState<{ label: string; top: number } | null>(null);
+  const ruleJumpHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ruleJumpScrollCleanupRef = useRef<(() => void) | null>(null);
   const [ruleSummaries, setRuleSummaries] = useState<RuleSummaryItem[]>([]);
   const [selectedRuleForDrilldown, setSelectedRuleForDrilldown] = useState<Rule | null>(null);
   const selectedRuleForDrilldownRef = useRef<Rule | null>(null);
@@ -1055,6 +1085,7 @@ export default function Home() {
   const [directChatPreview, setDirectChatPreview] = useState<Chat | null>(null);
   const chatMessagesCacheRef = useRef<Map<string, Message[]>>(new Map());
   const chatScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const chatContentRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollToBottomRef = useRef<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     state: 'completed',
@@ -1081,7 +1112,7 @@ export default function Home() {
     unansweredPending?: number;
     watchedPending?: number;
   }>({ total: 0, pending: 0, replied: 0, unansweredPending: 0, watchedPending: 0 });
-  const [alertFilter, setAlertFilter] = useState<'all' | 'pending' | 'unanswered_2h' | 'watched_person' | 'replied'>('all');
+  const [alertFilter, setAlertFilter] = useState<'all' | 'pending' | 'replied'>('all');
   const [showAlertConfig, setShowAlertConfig] = useState(false);
   const [alertConfig, setAlertConfig] = useState<{
     unansweredEnabled: boolean;
@@ -1097,7 +1128,6 @@ export default function Home() {
     scanDays: 7
   });
   const [isSavingAlertConfig, setIsSavingAlertConfig] = useState(false);
-  const [isScanningAlerts, setIsScanningAlerts] = useState(false);
   const [alertReplyTargetId, setAlertReplyTargetId] = useState<number | null>(null);
   const [alertReplyText, setAlertReplyText] = useState('');
   const [isSendingAlertReply, setIsSendingAlertReply] = useState(false);
@@ -1111,6 +1141,11 @@ export default function Home() {
   }>({ total: 0, manualReplies: 0, alertsCreated: 0, alertsReplied: 0 });
   const [auditTypeFilter, setAuditTypeFilter] = useState<'all' | 'manual_reply_sent' | 'alert_created' | 'alert_replied'>('all');
   const [auditChatFilter, setAuditChatFilter] = useState<string>('');
+  const [dashSubTab, setDashSubTab] = useState<'overview' | 'chats' | 'alerts' | 'rules' | 'activity'>('overview');
+  const [dashCategory, setDashCategory] = useState<'all' | 'unread' | 'groups' | 'direct' | 'pending_alerts' | 'watched'>('all');
+  const [dashSearch, setDashSearch] = useState('');
+  const [autoRepliesEnabled, setAutoRepliesEnabled] = useState<boolean>(true);
+  const [isSavingAutoReplies, setIsSavingAutoReplies] = useState<boolean>(false);
 
   // Rule builder form
   const [ruleName, setRuleName] = useState('');
@@ -1203,10 +1238,56 @@ export default function Home() {
     setEditTargetChats(hasTargets ? [...(rule.target_chats || [])] : []);
     setEditTargetChatSearch('');
     setEditRuleError('');
-    setEditAction(rule.action || 'Filter & Highlight');
+    const rawAction = rule.action || 'Filter & Highlight';
+    setEditAction(!autoRepliesEnabled && rawAction === 'Auto-reply' ? 'Filter & Highlight' : rawAction);
     setEditTemplate(rule.template || 'Hello {name}, thanks for contacting us!');
     setEditDelay(rule.delay_sec || 0);
     setEditEnabled(rule.enabled ?? 1);
+  };
+
+  const scrollMessageHighlightToCenter = (msgId: string, smooth = true) => {
+    const container = chatScrollContainerRef.current;
+    if (!container) return false;
+    const queriedEl = container.querySelector(`[data-msg-id="${CSS.escape(msgId)}"]`) as HTMLDivElement | null;
+    const cachedEl = matchedMsgRefsMap.current.get(msgId);
+    const msgEl = queriedEl || (cachedEl && container.contains(cachedEl) ? cachedEl : null);
+    if (!msgEl) return false;
+
+    const msgRect = msgEl.getBoundingClientRect();
+    const markEl = msgEl.querySelector('[data-rule-highlight="true"]') as HTMLElement | null;
+    const cRect = container.getBoundingClientRect();
+
+    const bannerEl = container.querySelector('[data-rule-filter-banner="true"]') as HTMLElement | null;
+    const composerEl = container.closest('.wa-chat-wallpaper')?.querySelector('[data-chat-composer="true"]') as HTMLElement | null;
+    const topInset = bannerEl ? bannerEl.getBoundingClientRect().height + 12 : 12;
+    const bottomInset = composerEl ? composerEl.getBoundingClientRect().height + 12 : 92;
+    const visibleHeight = Math.max(80, container.clientHeight - topInset - bottomInset);
+
+    const targetEl = msgRect.height <= visibleHeight ? msgEl : (markEl || msgEl);
+    const tRect = targetEl.getBoundingClientRect();
+
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    let nextScrollTop: number;
+    if (tRect.height > visibleHeight) {
+      nextScrollTop = Math.min(maxScrollTop, Math.max(0, container.scrollTop + (tRect.top - cRect.top) - topInset));
+    } else {
+      const targetCenterOffset = (tRect.top - cRect.top) + (tRect.height / 2);
+      const desiredCenterInContainer = topInset + (visibleHeight / 2);
+      nextScrollTop = Math.min(
+        maxScrollTop,
+        Math.max(0, container.scrollTop + targetCenterOffset - desiredCenterInContainer)
+      );
+    }
+
+    if (smooth) {
+      container.scrollTo({
+        top: nextScrollTop,
+        behavior: 'smooth'
+      });
+    } else {
+      container.scrollTop = nextScrollTop;
+    }
+    return true;
   };
 
   const openRuleDrilldown = (rule: Rule) => {
@@ -1219,14 +1300,14 @@ export default function Home() {
       ? messages.filter(m => checkMessageMatchesRule(m.text, rule, activeJid.endsWith('@g.us'), ownerInfo, activeJid, m).matched)
       : [];
     if (localMatches.length > 0) {
-      const latestLocal = localMatches[localMatches.length - 1];
-      setFilterMatchIdx(localMatches.length - 1);
-      setTargetHighlightMsgId(latestLocal.id);
-      pendingTargetScrollRef.current = null;
-      requestAnimationFrame(() => {
-        matchedMsgRefsMap.current.get(latestLocal.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
+      const firstLocal = localMatches[0];
+      setFilterMatchIdx(0);
+      pendingScrollToBottomRef.current = false;
+      pendingTargetScrollRef.current = firstLocal.id;
+      setTargetHighlightMsgId(firstLocal.id);
+      setScrollRequestNonce(n => n + 1);
     } else {
+      pendingTargetScrollRef.current = null;
       setTargetHighlightMsgId(null);
       setFilterMatchIdx(0);
     }
@@ -1246,6 +1327,26 @@ export default function Home() {
       })
       .catch(console.error)
       .finally(() => setIsDrilldownLoading(false));
+  };
+
+  const activateRuleInChat = (rule: Rule) => {
+    setFilterRuleId(rule.id);
+    const activeJid = selectedChatJidRef.current;
+    const localMatches = activeJid
+      ? messages.filter(m => checkMessageMatchesRule(m.text, rule, activeJid.endsWith('@g.us'), ownerInfo, activeJid, m).matched)
+      : [];
+    if (localMatches.length > 0) {
+      const firstLocal = localMatches[0];
+      setFilterMatchIdx(0);
+      pendingScrollToBottomRef.current = false;
+      pendingTargetScrollRef.current = firstLocal.id;
+      setTargetHighlightMsgId(firstLocal.id);
+      setScrollRequestNonce(n => n + 1);
+    } else {
+      pendingTargetScrollRef.current = null;
+      setTargetHighlightMsgId(null);
+      setFilterMatchIdx(0);
+    }
   };
 
   const handleSelectRuleMatch = (match: RuleMatchMessage, rule: Rule) => {
@@ -1336,6 +1437,8 @@ export default function Home() {
 
   // Active filter by rule in inbox
   const [filterRuleId, setFilterRuleId] = useState<number | null>(null);
+  const filterRuleIdRef = useRef<number | null>(null);
+  filterRuleIdRef.current = filterRuleId;
 
   // Search view state
   const [searchQuery, setSearchQuery] = useState('');
@@ -1485,12 +1588,23 @@ export default function Home() {
     setDirectChatPreview(null);
     setStats({
       messagesSynced: 0,
+      messagesToday: 0,
+      incomingToday: 0,
+      outgoingToday: 0,
+      incomingTotal: 0,
+      outgoingTotal: 0,
+      mediaCount: 0,
       activeRules: 0,
+      totalRules: 0,
       autoRepliesToday: 0,
+      ruleTriggersToday: 0,
+      autoRepliesEnabled: true,
       deliveryRate: '100%',
       weeklyActivity: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({
         day,
         count: 0,
+        incoming: 0,
+        outgoing: 0,
         heightPercent: 4
       }))
     });
@@ -1517,10 +1631,11 @@ export default function Home() {
     setSearchChatJid('');
     setSearchSender('');
     setSyncStatus({ state: 'idle', chatsCount: 0, messagesCount: 0, lastSyncedAt: null, message: 'Not synced' });
-    setChatScope('all');
-    setPendingScope('all');
-    setChatScopeConfigured(false);
-    setShowScopePrompt(false);
+      setChatScope('all');
+      setPendingScope('all');
+      setChatScopeConfigured(false);
+      setShowScopePrompt(false);
+      setAutoRepliesEnabled(true);
     scopePromptDismissedRef.current = false;
     fetchSeqRef.current += 1;
 
@@ -1567,9 +1682,6 @@ export default function Home() {
         thresholdHours: Number(configRes.thresholdHours) || 2,
         scanDays: Number(configRes.scanDays) || 7
       });
-      if (!nextUnansweredEnabled) {
-        setAlertFilter(prev => (prev === 'unanswered_2h' ? 'all' : prev));
-      }
     } catch (e) {
       console.error('Fetch alerts/watched error:', e);
     }
@@ -1630,6 +1742,13 @@ export default function Home() {
       }
       if (statusRes.syncStatus) {
         setSyncStatus(statusRes.syncStatus);
+      }
+      if (typeof statusRes.autoRepliesEnabled === 'boolean') {
+        setAutoRepliesEnabled(statusRes.autoRepliesEnabled);
+        if (!statusRes.autoRepliesEnabled) {
+          setRuleAction(prev => (prev === 'Auto-reply' ? 'Filter & Highlight' : prev));
+          setEditAction(prev => (prev === 'Auto-reply' ? 'Filter & Highlight' : prev));
+        }
       }
       if (statusRes.chatScope && ['groups', 'direct', 'all'].includes(statusRes.chatScope)) {
         const s = statusRes.chatScope as ChatScope;
@@ -1860,7 +1979,8 @@ export default function Home() {
       }
       const activeChatJid = selectedChatJidRef.current;
       if (activeChatJid) {
-        fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(activeChatJid)}`)
+        const keepLimit = Math.max(100, messagesCountRef.current);
+        fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(activeChatJid)}&limit=${keepLimit}`)
           .then(r => r.json())
           .then(msgs => {
             if (selectedChatJidRef.current !== activeChatJid) return;
@@ -1868,11 +1988,13 @@ export default function Home() {
             chatMessagesCacheRef.current.set(activeChatJid, msgList);
             setMessages(msgList);
             const container = chatScrollContainerRef.current;
-            if (container) {
+            if (container && !pendingTargetScrollRef.current) {
               const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 180;
               if (isNearBottom) {
                 setTimeout(() => {
-                  container.scrollTop = container.scrollHeight;
+                  if (!pendingTargetScrollRef.current) {
+                    container.scrollTop = container.scrollHeight;
+                  }
                 }, 30);
               }
             }
@@ -1885,7 +2007,22 @@ export default function Home() {
       try {
         const data = JSON.parse(e.data);
         setTriggerLogs(prev => [data, ...prev]);
-        setStats(prev => ({ ...prev, autoRepliesToday: prev.autoRepliesToday + 1 }));
+        if (data?.action_taken === 'Auto-reply') {
+          setStats(prev => ({ ...prev, autoRepliesToday: prev.autoRepliesToday + 1 }));
+        }
+      } catch (err) {}
+    });
+
+    eventSource.addEventListener('settings_updated', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (typeof data?.autoRepliesEnabled === 'boolean') {
+          setAutoRepliesEnabled(data.autoRepliesEnabled);
+          if (!data.autoRepliesEnabled) {
+            setRuleAction(prev => (prev === 'Auto-reply' ? 'Filter & Highlight' : prev));
+            setEditAction(prev => (prev === 'Auto-reply' ? 'Filter & Highlight' : prev));
+          }
+        }
       } catch (err) {}
     });
 
@@ -1927,10 +2064,13 @@ export default function Home() {
 
   const handleSelectChat = (chatJid: string, targetMsgId?: string) => {
     if (!chatJid) return;
+    clearRuleJumpDatePill();
     if (targetMsgId) {
       pendingTargetScrollRef.current = targetMsgId;
       pendingScrollToBottomRef.current = false;
+      setFilterIsolateOnly(false);
       setTargetHighlightMsgId(targetMsgId);
+      setScrollRequestNonce(n => n + 1);
     } else {
       pendingTargetScrollRef.current = null;
       pendingScrollToBottomRef.current = true;
@@ -1953,12 +2093,7 @@ export default function Home() {
 
     // If chat is already selected, don't re-clear or show spinner (unless targetMsgId isn't loaded yet)
     if (selectedChatJid === chatJid && messages.length > 0 && (!targetMsgId || messages.some(m => m.id === targetMsgId))) {
-      if (targetMsgId) {
-        pendingTargetScrollRef.current = null;
-        requestAnimationFrame(() => {
-          matchedMsgRefsMap.current.get(targetMsgId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        });
-      } else {
+      if (!targetMsgId) {
         requestAnimationFrame(() => {
           if (chatScrollContainerRef.current && selectedChatJidRef.current === chatJid) {
             chatScrollContainerRef.current.scrollTop = chatScrollContainerRef.current.scrollHeight;
@@ -1982,7 +2117,7 @@ export default function Home() {
       } catch (e) {}
     }
 
-    const fetchLimit = targetMsgId ? 2000 : 100;
+    const fetchLimit = targetMsgId ? 5000 : 100;
 
     // CHECK CLIENT CACHE FIRST (Instant 0ms switch):
     const cached = chatMessagesCacheRef.current.get(chatJid);
@@ -1997,12 +2132,17 @@ export default function Home() {
         }, 20);
       }
 
-      // Silently revalidate in background without blocking UI:
-      fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(chatJid)}&limit=${fetchLimit}`)
+      // Silently revalidate in background without shifting target scroll position:
+      const revalidateLimit = targetMsgId ? Math.max(5000, cached.length) : Math.max(100, cached.length);
+      fetch(`${API_BASE}/api/messages?chatJid=${encodeURIComponent(chatJid)}&limit=${revalidateLimit}`)
         .then(r => r.json())
         .then(msgs => {
           if (Array.isArray(msgs) && msgs.length > 0 && selectedChatJidRef.current === chatJid) {
             chatMessagesCacheRef.current.set(chatJid, msgs);
+            if (targetMsgId && msgs.length !== cached.length) {
+              pendingTargetScrollRef.current = targetMsgId;
+              setScrollRequestNonce(n => n + 1);
+            }
             setMessages(msgs);
           }
         })
@@ -2594,6 +2734,32 @@ export default function Home() {
     }
   };
 
+  const handleToggleAutoReplies = async (nextEnabled: boolean) => {
+    setIsSavingAutoReplies(true);
+    setAutoRepliesEnabled(nextEnabled);
+    if (!nextEnabled) {
+      setRuleAction(prev => (prev === 'Auto-reply' ? 'Filter & Highlight' : prev));
+      setEditAction(prev => (prev === 'Auto-reply' ? 'Filter & Highlight' : prev));
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/settings/auto-replies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (typeof data?.enabled === 'boolean') {
+        setAutoRepliesEnabled(data.enabled);
+      }
+      fetch(`${API_BASE}/api/stats`).then(r => r.json()).then(setStats).catch(() => {});
+    } catch (err) {
+      console.error('Toggle auto-replies error:', err);
+      setAutoRepliesEnabled(!nextEnabled);
+    } finally {
+      setIsSavingAutoReplies(false);
+    }
+  };
+
   const handleAddWatchedPerson = async () => {
     const picked = selectedContactOption
       ? contactSuggestions.find(c => (c.jid || c.phone || c.name) === selectedContactOption)
@@ -2637,24 +2803,6 @@ export default function Home() {
     }
   };
 
-  const handleScanAlerts = async () => {
-    setIsScanningAlerts(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/alerts/scan`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ days: alertConfig.scanDays })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (Array.isArray(data.alerts)) setAlerts(data.alerts);
-      if (data.counts) setAlertCounts(data.counts);
-    } catch (e) {
-      console.error('Scan alerts error:', e);
-    } finally {
-      setIsScanningAlerts(false);
-    }
-  };
-
   const handleSaveAlertConfig = async () => {
     setIsSavingAlertConfig(true);
     try {
@@ -2673,9 +2821,6 @@ export default function Home() {
           thresholdHours: data.config.thresholdHours,
           scanDays: data.config.scanDays
         });
-        if (!nextUnansweredEnabled) {
-          setAlertFilter(prev => (prev === 'unanswered_2h' ? 'all' : prev));
-        }
         setShowAlertConfig(false);
       }
     } catch (e) {
@@ -2851,7 +2996,17 @@ export default function Home() {
       if (mType === 'all') {
         terms.push('@all', '@everyone', '@here', '@channel');
       } else if (mType === 'owner') {
-        if (owner.name) terms.push(`@${owner.name.trim()}`);
+        const cleanOwner = (owner.name || '').trim();
+        if (cleanOwner) {
+          terms.push(`@${cleanOwner}`);
+          const firstWord = cleanOwner.split(/\s+/)[0];
+          if (firstWord && firstWord.length >= 3) terms.push(`@${firstWord}`);
+        }
+        const ownerDigits = (owner.phone || '').replace(/\D/g, '');
+        if (ownerDigits) {
+          terms.push(`@${ownerDigits}`);
+          if (ownerDigits.length >= 10) terms.push(`@${ownerDigits.slice(-10)}`);
+        }
         terms.push('@me', '@you');
       } else if (mType === 'group_admin' && chatJid && chatJid.endsWith('@g.us')) {
         for (const adm of groupAdminsMap[chatJid] || []) {
@@ -2859,7 +3014,17 @@ export default function Home() {
         }
       } else if (mType === 'custom') {
         for (const t of r.mention_targets || []) {
-          if (t.name) terms.push(`@${t.name.replace(/^~\s*/, '').trim()}`);
+          const cleanName = (t.name || '').replace(/^~\s*/, '').trim();
+          if (cleanName) {
+            terms.push(`@${cleanName}`);
+            const firstWord = cleanName.split(/\s+/)[0];
+            if (firstWord && firstWord.length >= 3) terms.push(`@${firstWord}`);
+          }
+          const digits = String(t.phone || t.jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+          if (digits) {
+            terms.push(`@${digits}`);
+            if (digits.length >= 10) terms.push(`@${digits.slice(-10)}`);
+          }
         }
       }
     }
@@ -3241,6 +3406,124 @@ export default function Home() {
     );
   };
 
+  const formatRuleJumpDate = (timestamp?: number | null) => {
+    if (!timestamp || timestamp <= 0) return '';
+    const date = new Date(timestamp);
+    if (isNaN(date.getTime())) return '';
+    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  const clearRuleJumpDatePill = () => {
+    if (ruleJumpScrollCleanupRef.current) {
+      ruleJumpScrollCleanupRef.current();
+      ruleJumpScrollCleanupRef.current = null;
+    }
+    if (ruleJumpHideTimerRef.current) {
+      clearTimeout(ruleJumpHideTimerRef.current);
+      ruleJumpHideTimerRef.current = null;
+    }
+    setRuleJumpDatePill(null);
+  };
+
+  const showRuleJumpDatePill = (timestamp?: number | null) => {
+    const label = formatRuleJumpDate(timestamp);
+    if (!label) return;
+    if (ruleJumpHideTimerRef.current) {
+      clearTimeout(ruleJumpHideTimerRef.current);
+    }
+    const container = chatScrollContainerRef.current;
+    const bannerEl = container?.querySelector('[data-rule-filter-banner="true"]') as HTMLElement | null;
+    let top = 12;
+    if (container && bannerEl) {
+      const cRect = container.getBoundingClientRect();
+      const bRect = bannerEl.getBoundingClientRect();
+      top = Math.max(12, Math.round(bRect.bottom - cRect.top) + 8);
+    }
+    setRuleJumpDatePill({ label, top });
+    ruleJumpHideTimerRef.current = setTimeout(() => {
+      ruleJumpHideTimerRef.current = null;
+      setRuleJumpDatePill(null);
+    }, 1000);
+  };
+
+  const scheduleRuleJumpDatePillAfterScroll = (timestamp?: number | null) => {
+    clearRuleJumpDatePill();
+    const container = chatScrollContainerRef.current;
+    if (!container) {
+      showRuleJumpDatePill(timestamp);
+      return;
+    }
+
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let maxTimer: ReturnType<typeof setTimeout> | null = null;
+    let finished = false;
+
+    const cleanup = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (maxTimer) {
+        clearTimeout(maxTimer);
+        maxTimer = null;
+      }
+      container.removeEventListener('scroll', onScroll);
+      container.removeEventListener('scrollend', onScrollEnd);
+      container.removeEventListener('wheel', onUserInterrupt);
+      container.removeEventListener('touchstart', onUserInterrupt);
+      container.removeEventListener('pointerdown', onUserInterrupt);
+    };
+
+    const complete = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (ruleJumpScrollCleanupRef.current === cleanup) {
+        ruleJumpScrollCleanupRef.current = null;
+      }
+      if (filterRuleIdRef.current !== null) {
+        showRuleJumpDatePill(timestamp);
+      }
+    };
+
+    const onScroll = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(complete, 120);
+    };
+
+    const onScrollEnd = () => {
+      complete();
+    };
+
+    const onUserInterrupt = () => {
+      finished = true;
+      cleanup();
+      if (ruleJumpScrollCleanupRef.current === cleanup) {
+        ruleJumpScrollCleanupRef.current = null;
+      }
+    };
+
+    container.addEventListener('scroll', onScroll, { passive: true });
+    container.addEventListener('scrollend', onScrollEnd, { passive: true });
+    container.addEventListener('wheel', onUserInterrupt, { passive: true, once: true });
+    container.addEventListener('touchstart', onUserInterrupt, { passive: true, once: true });
+    container.addEventListener('pointerdown', onUserInterrupt, { passive: true, once: true });
+
+    idleTimer = setTimeout(complete, 140);
+    maxTimer = setTimeout(complete, 950);
+    ruleJumpScrollCleanupRef.current = cleanup;
+  };
+
+  useEffect(() => {
+    if (tab !== 'inbox' || filterRuleId === null) {
+      clearRuleJumpDatePill();
+    }
+  }, [tab, filterRuleId]);
+
+  useEffect(() => {
+    return () => clearRuleJumpDatePill();
+  }, []);
+
   // Active filtered rule if user clicked one to filter messages in the conversation
   const [filterIsolateOnly, setFilterIsolateOnly] = useState<boolean>(false);
   const activeFilteredRuleItem = matchedRulesList.find(item => item.rule.id === filterRuleId);
@@ -3258,29 +3541,78 @@ export default function Home() {
   }, [targetHighlightMsgId, matchingMessagesInChat]);
 
   useEffect(() => {
-    if (!targetHighlightMsgId || isChatLoading || messages.length === 0) return;
+    if (tab !== 'inbox' || !targetHighlightMsgId || isChatLoading || messages.length === 0) return;
     if (pendingTargetScrollRef.current !== targetHighlightMsgId) return;
 
+    clearRuleJumpDatePill();
     const targetId = targetHighlightMsgId;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const container = chatScrollContainerRef.current;
+    const contentEl = chatContentRef.current;
+    let userInteracted = false;
+
+    const cancelOnUserScroll = () => {
+      userInteracted = true;
+      if (pendingTargetScrollRef.current === targetId) {
+        pendingTargetScrollRef.current = null;
+      }
+    };
+
+    if (container) {
+      container.addEventListener('wheel', cancelOnUserScroll, { passive: true, once: true });
+      container.addEventListener('touchstart', cancelOnUserScroll, { passive: true, once: true });
+      container.addEventListener('pointerdown', cancelOnUserScroll, { passive: true, once: true });
+    }
+
+    const recenter = () => {
+      if (userInteracted || pendingTargetScrollRef.current !== targetId) return false;
+      return scrollMessageHighlightToCenter(targetId, false);
+    };
+
+    let timer1: ReturnType<typeof setTimeout> | null = null;
+    let timer2: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let resizeObs: ResizeObserver | null = null;
+
     const frame = requestAnimationFrame(() => {
-      timer = setTimeout(() => {
-        const container = chatScrollContainerRef.current;
-        const el = matchedMsgRefsMap.current.get(targetId);
-        if (container && el) {
-          const cRect = container.getBoundingClientRect();
-          const eRect = el.getBoundingClientRect();
-          const targetTop = container.scrollTop + (eRect.top - cRect.top) - (container.clientHeight / 2) + (eRect.height / 2);
-          container.scrollTop = Math.max(0, targetTop);
+      recenter();
+      timer1 = setTimeout(recenter, 60);
+      timer2 = setTimeout(recenter, 200);
+      if (contentEl && typeof ResizeObserver !== 'undefined') {
+        resizeObs = new ResizeObserver(() => {
+          recenter();
+        });
+        resizeObs.observe(contentEl);
+      }
+      settleTimer = setTimeout(() => {
+        recenter();
+        const wasPending = pendingTargetScrollRef.current === targetId;
+        if (wasPending) {
           pendingTargetScrollRef.current = null;
         }
-      }, 60);
+        if (resizeObs) {
+          resizeObs.disconnect();
+          resizeObs = null;
+        }
+        if (wasPending && !userInteracted && filterRuleIdRef.current !== null) {
+          const targetMsg = messages.find(m => m.id === targetId);
+          showRuleJumpDatePill(targetMsg?.timestamp);
+        }
+      }, 750);
     });
+
     return () => {
       cancelAnimationFrame(frame);
-      if (timer) clearTimeout(timer);
+      if (timer1) clearTimeout(timer1);
+      if (timer2) clearTimeout(timer2);
+      if (settleTimer) clearTimeout(settleTimer);
+      if (resizeObs) resizeObs.disconnect();
+      if (container) {
+        container.removeEventListener('wheel', cancelOnUserScroll);
+        container.removeEventListener('touchstart', cancelOnUserScroll);
+        container.removeEventListener('pointerdown', cancelOnUserScroll);
+      }
     };
-  }, [targetHighlightMsgId, isChatLoading, messages]);
+  }, [tab, targetHighlightMsgId, scrollRequestNonce, isChatLoading, messages]);
 
   useEffect(() => {
     if (tab !== 'inbox' || !selectedChatJid || isChatLoading || messages.length === 0) return;
@@ -3425,13 +3757,6 @@ export default function Home() {
     return groups;
   }, [displayedMessages]);
 
-  // All active keywords to highlight across the chat
-  const allActiveKeywords = React.useMemo(() => {
-    const set = new Set<string>();
-    matchedRulesList.forEach(item => item.matchedKeywords.forEach(k => set.add(k)));
-    return Array.from(set);
-  }, [matchedRulesList]);
-
   const highlightKeyword = (text: string, keywords: string) => {
     if (!keywords || !keywords.trim()) return text;
     const words = keywords.split(',').map(k => k.trim()).filter(Boolean);
@@ -3441,15 +3766,24 @@ export default function Home() {
     const matchRegex = new RegExp(`^(${escaped})$`, 'i');
     const parts = text.split(splitRegex);
     return parts.map((part, i) =>
-      matchRegex.test(part) ? <mark key={i} style={{ background: '#FEF08A', color: '#854D0E', padding: '0 2px', borderRadius: '3px' }}>{part}</mark> : part
+      matchRegex.test(part) ? <mark key={i} data-rule-highlight="true" style={{ background: '#FEF08A', color: '#854D0E', padding: '0 2px', borderRadius: '3px' }}>{part}</mark> : part
     );
   };
 
-  const renderWhatsAppFormatted = (text: string, keywords = '', depth = 0): React.ReactNode => {
+  const renderWhatsAppFormatted = (
+    text: string,
+    keywords = '',
+    depth = 0,
+    options?: { linkify?: boolean; isDark?: boolean }
+  ): React.ReactNode => {
     if (!text) return text;
     if (depth >= 4) return highlightKeyword(text, keywords);
 
-    const tokenRegex = /(```[\s\S]+?```|`[^`\n]+`|(?<![A-Za-z0-9_])\*(\S(?:[^\n*]*?\S)?)\*(?![A-Za-z0-9_])|(?<![A-Za-z0-9])_(\S(?:[^\n_]*?\S)?)_(?![A-Za-z0-9])|(?<![A-Za-z0-9_])~(\S(?:[^\n~]*?\S)?)~(?![A-Za-z0-9_]))/g;
+    const linkify = Boolean(options?.linkify);
+    const isDark = Boolean(options?.isDark);
+    const tokenRegex = linkify
+      ? /(```[\s\S]+?```|`[^`\n]+`|(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)|(?<![A-Za-z0-9_])\*(\S(?:[^\n*]*?\S)?)\*(?![A-Za-z0-9_])|(?<![A-Za-z0-9])_(\S(?:[^\n_]*?\S)?)_(?![A-Za-z0-9])|(?<![A-Za-z0-9_])~(\S(?:[^\n~]*?\S)?)~(?![A-Za-z0-9_]))/g
+      : /(```[\s\S]+?```|`[^`\n]+`|(?<![A-Za-z0-9_])\*(\S(?:[^\n*]*?\S)?)\*(?![A-Za-z0-9_])|(?<![A-Za-z0-9])_(\S(?:[^\n_]*?\S)?)_(?![A-Za-z0-9])|(?<![A-Za-z0-9_])~(\S(?:[^\n~]*?\S)?)~(?![A-Za-z0-9_]))/g;
     const out: React.ReactNode[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -3464,6 +3798,11 @@ export default function Home() {
         );
       }
       const full = match[0];
+      const urlToken = linkify ? match[2] : undefined;
+      const boldInner = linkify ? match[3] : match[2];
+      const italicInner = linkify ? match[4] : match[3];
+      const strikeInner = linkify ? match[5] : match[4];
+
       if (full.startsWith('```') && full.endsWith('```')) {
         const inner = full.slice(3, -3).replace(/^\n|\n$/g, '');
         out.push(
@@ -3495,22 +3834,58 @@ export default function Home() {
             {highlightKeyword(full.slice(1, -1), keywords)}
           </code>
         );
-      } else if (match[2] !== undefined) {
+      } else if (urlToken !== undefined) {
+        let cleanUrl = urlToken;
+        let trailing = '';
+        while (cleanUrl.length > 0) {
+          const ch = cleanUrl[cleanUrl.length - 1];
+          if ('.,;:!?'.includes(ch)) {
+            trailing = ch + trailing;
+            cleanUrl = cleanUrl.slice(0, -1);
+          } else if (ch === ')' && (cleanUrl.match(/\(/g)?.length || 0) < (cleanUrl.match(/\)/g)?.length || 0)) {
+            trailing = ch + trailing;
+            cleanUrl = cleanUrl.slice(0, -1);
+          } else {
+            break;
+          }
+        }
+        const href = cleanUrl.startsWith('www.') ? `https://${cleanUrl}` : cleanUrl;
+        out.push(
+          <React.Fragment key={`u-${partKey++}`}>
+            {cleanUrl ? (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={e => e.stopPropagation()}
+                style={{
+                  color: isDark ? '#53BDEB' : '#027EB5',
+                  textDecoration: 'underline',
+                  wordBreak: 'break-all'
+                }}
+              >
+                {highlightKeyword(cleanUrl, keywords)}
+              </a>
+            ) : null}
+            {trailing ? highlightKeyword(trailing, keywords) : null}
+          </React.Fragment>
+        );
+      } else if (boldInner !== undefined) {
         out.push(
           <strong key={`b-${partKey++}`} style={{ fontWeight: 700 }}>
-            {renderWhatsAppFormatted(match[2], keywords, depth + 1)}
+            {renderWhatsAppFormatted(boldInner, keywords, depth + 1, options)}
           </strong>
         );
-      } else if (match[3] !== undefined) {
+      } else if (italicInner !== undefined) {
         out.push(
           <em key={`i-${partKey++}`}>
-            {renderWhatsAppFormatted(match[3], keywords, depth + 1)}
+            {renderWhatsAppFormatted(italicInner, keywords, depth + 1, options)}
           </em>
         );
-      } else if (match[4] !== undefined) {
+      } else if (strikeInner !== undefined) {
         out.push(
           <del key={`s-${partKey++}`}>
-            {renderWhatsAppFormatted(match[4], keywords, depth + 1)}
+            {renderWhatsAppFormatted(strikeInner, keywords, depth + 1, options)}
           </del>
         );
       } else {
@@ -3575,11 +3950,11 @@ export default function Home() {
     const mentionList = Array.from(new Set([...mentions, ...Object.keys(mentionTargets)]));
     const segs = splitByMentions(text, mentionList);
     if (segs.length === 1 && !segs[0].isMention) {
-      return renderWhatsAppFormatted(text, activeKeywords.join(','));
+      return renderWhatsAppFormatted(text, activeKeywords.join(','), 0, { linkify: true, isDark });
     }
     return segs.map((seg, idx) => {
       if (!seg.isMention) {
-        return <React.Fragment key={idx}>{renderWhatsAppFormatted(seg.str, activeKeywords.join(','))}</React.Fragment>;
+        return <React.Fragment key={idx}>{renderWhatsAppFormatted(seg.str, activeKeywords.join(','), 0, { linkify: true, isDark })}</React.Fragment>;
       }
       const mentionName = seg.str.slice(1);
       const targetJid = mentionTargets[mentionName];
@@ -3598,12 +3973,13 @@ export default function Home() {
             fontWeight: 500
           };
       if (!clickable) {
-        return <span key={idx} style={mentionStyle}>{seg.str}</span>;
+        return <span key={idx} data-rule-highlight={isHighlighted ? 'true' : undefined} style={mentionStyle}>{seg.str}</span>;
       }
       return (
         <button
           key={idx}
           type="button"
+          data-rule-highlight={isHighlighted ? 'true' : undefined}
           title={`Open direct chat with ${mentionName}`}
           onClick={e => {
             e.stopPropagation();
@@ -3756,7 +4132,7 @@ export default function Home() {
           {alertCounts.pending > 0 && (
             <span
               style={{
-                background: tab === 'alerts' ? '#06241D' : '#EF4444',
+                background: tab === 'alerts' ? '#075E54' : '#EF4444',
                 color: '#FFFFFF',
                 fontSize: '10px',
                 fontWeight: 700,
@@ -3821,9 +4197,9 @@ export default function Home() {
                 gap: '10px',
                 alignItems: 'stretch',
                 padding: '12px',
-                background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                borderRadius: '14px'
+                background: 'rgba(255, 255, 255, 0.06)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: '4px'
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
@@ -3914,7 +4290,7 @@ export default function Home() {
                   color: '#EF4444',
                   background: 'rgba(239, 68, 68, 0.08)',
                   border: '1px solid rgba(239, 68, 68, 0.25)',
-                  borderRadius: '8px',
+                  borderRadius: '4px',
                   cursor: 'pointer',
                   transition: 'all 0.15s ease',
                   marginTop: '2px'
@@ -3936,154 +4312,696 @@ export default function Home() {
       {/* Main Content Area */}
       <div className={`main-content${tab === 'inbox' ? ' main-content-inbox' : ''}`}>
         {/* ==================== DASHBOARD TAB ==================== */}
-        {tab === 'dashboard' && (
-          <>
-            <div className="header-row">
-              <div>
-                <h1 className="h1">Dashboard</h1>
-                <div className="mut">Real-time overview of your connected WhatsApp session</div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        {tab === 'dashboard' && (() => {
+          const validChats = chats.filter(c => !c.jid.includes('status@broadcast'));
+          const groupChats = validChats.filter(c => c.is_group ?? c.jid.endsWith('@g.us'));
+          const directChats = validChats.filter(c => !(c.is_group ?? c.jid.endsWith('@g.us')));
+          const unreadChats = validChats.filter(c => (c.unread_count || 0) > 0);
+
+          const activeRules = rules.filter(r => r.enabled === 1);
+          const totalRuleMatches = ruleSummaries.reduce((sum, s) => sum + (s.total_matches || 0), 0);
+          const pendingAlertsList = alerts.filter(a => a.status === 'pending');
+
+          const scopeLabel = chatScope === 'groups' ? 'Group chats only' : chatScope === 'direct' ? 'One-on-one only' : 'All chats';
+          const lastSyncLabel = syncStatus.lastSyncedAt ? formatChatListTime(syncStatus.lastSyncedAt) : 'Not synced';
+          const q = dashSearch.trim().toLowerCase();
+
+          const filteredChatsForDash = validChats.filter(c => {
+            const isGrp = c.is_group ?? c.jid.endsWith('@g.us');
+            if (dashCategory === 'unread' && !(c.unread_count > 0)) return false;
+            if (dashCategory === 'groups' && !isGrp) return false;
+            if (dashCategory === 'direct' && isGrp) return false;
+            if (q) {
+              const hay = `${c.name || ''} ${c.last_message || ''} ${c.display_jid || ''}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const filteredAlertsForDash = alerts.filter(a => {
+            if (dashCategory === 'pending_alerts' && a.status !== 'pending') return false;
+            if (dashCategory === 'watched' && a.alert_type !== 'watched_person') return false;
+            if (dashCategory === 'groups' && !a.chat_jid.endsWith('@g.us')) return false;
+            if (dashCategory === 'direct' && a.chat_jid.endsWith('@g.us')) return false;
+            if (q) {
+              const hay = `${a.chat_name || ''} ${a.sender_name || ''} ${a.watched_person_name || ''} ${a.message_text || ''}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const filteredRulesForDash = rules.filter(r => {
+            if (q) {
+              const hay = `${r.name} ${r.keyword} ${r.action} ${r.condition}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const filteredAuditForDash = auditLogs.filter(entry => {
+            if (q) {
+              const hay = `${entry.chat_name || ''} ${entry.actor || ''} ${entry.target_person || ''} ${entry.summary || ''} ${entry.details || ''}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const latestPendingAlert = pendingAlertsList[0];
+          const topUnreadOrActiveChat = unreadChats[0] || validChats[0];
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', paddingBottom: '12px' }}>
+              {/* Header */}
+              <div className="header-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+                <div>
+                  <h1 className="h1">Dashboard</h1>
+                  <div className="mut">
+                    Scope: {scopeLabel} · Last synced: {lastSyncLabel}
+                  </div>
+                </div>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => openGroupComposeModal()}
-                  title="Compose and send a manual reply to any chat or group"
+                  className="btn btn-secondary"
+                  disabled={isSyncInProgress}
+                  onClick={handleSync}
+                  title="Sync latest WhatsApp chats and messages"
                 >
-                  Compose Manual Reply
-                </button>
-                <span className={`pill ${isConnected ? 'pill-connected' : connectionStatus.state === 'qr_ready' ? 'pill-connecting' : 'pill-disconnected'}`}>
-                  ● {isConnected ? 'Connected' : connectionStatus.state === 'qr_ready' ? 'Scan QR Code' : 'Connecting'}
-                </span>
-              </div>
-            </div>
-
-            <div className="row">
-              <div className="card" style={{ flex: 1 }}>
-                <div className="mut">Messages synced</div>
-                <div className="big">{stats.messagesSynced.toLocaleString()}</div>
-              </div>
-              <div className="card" style={{ flex: 1 }}>
-                <div className="mut">Active rules</div>
-                <div className="big">{rules.filter(r => r.enabled === 1).length}</div>
-              </div>
-              <div className="card" style={{ flex: 1 }}>
-                <div className="mut">Auto-replies today</div>
-                <div className="big">{stats.autoRepliesToday}</div>
-              </div>
-              <div className="card" style={{ flex: 1 }}>
-                <div className="mut">Delivery rate</div>
-                <div className="big">{stats.deliveryRate}</div>
-              </div>
-            </div>
-
-            <div className="row" style={{ flex: 1, minHeight: '340px' }}>
-              <div className="card" style={{ flex: 2, display: 'flex', flexDirection: 'column' }}>
-                <div style={{ fontWeight: 700, fontSize: '14px' }}>Messages this week (Live)</div>
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '14px', flex: 1, marginTop: '16px', minHeight: '190px' }}>
-                  {(stats.weeklyActivity || [
-                    { day: 'Mon', count: 0, heightPercent: 4 },
-                    { day: 'Tue', count: 0, heightPercent: 4 },
-                    { day: 'Wed', count: 0, heightPercent: 4 },
-                    { day: 'Thu', count: 0, heightPercent: 4 },
-                    { day: 'Fri', count: 0, heightPercent: 4 },
-                    { day: 'Sat', count: 0, heightPercent: 4 },
-                    { day: 'Sun', count: 0, heightPercent: 4 },
-                  ]).map((item, idx) => (
-                    <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'flex-end', alignItems: 'center' }}>
-                      <span className="mut" style={{ fontSize: '10px', marginBottom: '4px' }}>{item.count > 0 ? item.count : ''}</span>
-                      <div
-                        style={{
-                          width: '100%',
-                          height: `${item.heightPercent}%`,
-                          background: item.count > 0 ? '#25D366' : '#E2E8F0',
-                          borderRadius: '8px 8px 3px 3px',
-                          transition: 'height 0.4s ease'
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div style={{ display: 'flex', gap: '14px', marginTop: '8px' }} className="mut">
-                  {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, i) => (
-                    <span key={i} style={{ flex: 1, textAlign: 'center', fontSize: '11px' }}>{day}</span>
-                  ))}
-                </div>
-              </div>
-
-              <div className="card" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                  <div style={{ fontWeight: 700, fontSize: '14px' }}>Applied rules</div>
-                  <button
-                    type="button"
-                    onClick={() => setTab('automations')}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      padding: 0,
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      color: '#0B875B',
-                      cursor: 'pointer'
-                    }}
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ animation: isSyncInProgress ? 'spin 0.75s linear infinite' : 'none' }}
                   >
-                    Manage
-                  </button>
+                    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+                  </svg>
+                  {isSyncInProgress ? 'Syncing...' : 'Sync Status'}
+                </button>
+              </div>
+
+              {/* 4 Clean KPI Summary Cards */}
+              <div className="dash-kpi-grid">
+                <button type="button" className="dash-kpi-card" onClick={() => setTab('inbox')}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#666687', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                      Messages Synced
+                    </span>
+                    <span className="dash-tag" style={{ background: '#F6F6F9', color: '#4A4A6A', border: '1px solid #DCDCE4' }}>
+                      {stats.messagesToday ?? 0} today
+                    </span>
+                  </div>
+                  <div className="big" style={{ marginTop: 0 }}>{stats.messagesSynced.toLocaleString()}</div>
+                </button>
+
+                <button type="button" className="dash-kpi-card" onClick={() => setDashSubTab('chats')}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#666687', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                      Chats &amp; Unread
+                    </span>
+                    <span
+                      className="dash-tag"
+                      style={{
+                        background: unreadChats.length > 0 ? '#FEF3C7' : '#EAFBE7',
+                        color: unreadChats.length > 0 ? '#B45309' : '#1B6E2D'
+                      }}
+                    >
+                      {unreadChats.length > 0 ? `${unreadChats.length} unread` : 'All read'}
+                    </span>
+                  </div>
+                  <div className="big" style={{ marginTop: 0 }}>{validChats.length}</div>
+                </button>
+
+                <button type="button" className="dash-kpi-card" onClick={() => setDashSubTab('alerts')}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#666687', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                      Pending Alerts
+                    </span>
+                    <span
+                      className="dash-tag"
+                      style={{
+                        background: alertCounts.pending > 0 ? '#FCECEA' : '#EAFBE7',
+                        color: alertCounts.pending > 0 ? '#B72B1F' : '#1B6E2D'
+                      }}
+                    >
+                      {alertCounts.pending > 0 ? 'Needs review' : 'Clear'}
+                    </span>
+                  </div>
+                  <div className="big" style={{ marginTop: 0 }}>{alertCounts.pending}</div>
+                </button>
+
+                <button type="button" className="dash-kpi-card" onClick={() => setDashSubTab('rules')}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#666687', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                      Active Rules
+                    </span>
+                    <span className="dash-tag" style={{ background: '#F6F6F9', color: '#0B4F46', border: '1px solid #DCDCE4' }}>
+                      {totalRuleMatches.toLocaleString()} hits
+                    </span>
+                  </div>
+                  <div className="big" style={{ marginTop: 0 }}>{activeRules.length}</div>
+                </button>
+              </div>
+
+              {/* Sub-view Header Bar (shown only when viewing a "View All" section) */}
+              {dashSubTab !== 'overview' && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', paddingBottom: '10px', borderBottom: '1px solid #DCDCE4', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                      onClick={() => {
+                        setDashSubTab('overview');
+                        setDashCategory('all');
+                        setDashSearch('');
+                      }}
+                    >
+                      ← Back
+                    </button>
+                    <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>
+                      {dashSubTab === 'chats'
+                        ? `All Chats (${filteredChatsForDash.length})`
+                        : dashSubTab === 'alerts'
+                          ? `All Alerts (${filteredAlertsForDash.length})`
+                          : dashSubTab === 'rules'
+                            ? `All Rules (${filteredRulesForDash.length})`
+                            : `Recent Activity (${filteredAuditForDash.length})`}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {dashSubTab === 'chats' && (
+                      <div style={{ display: 'flex', gap: '4px' }}>
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            { id: 'unread', label: 'Unread' },
+                            { id: 'groups', label: 'Groups' },
+                            { id: 'direct', label: 'Direct' }
+                          ] as const
+                        ).map(f => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setDashCategory(f.id)}
+                            style={{
+                              height: '28px',
+                              padding: '0 10px',
+                              borderRadius: '4px',
+                              border: dashCategory === f.id ? '1px solid #0B4F46' : '1px solid #DCDCE4',
+                              background: dashCategory === f.id ? '#E4F2EF' : '#FFFFFF',
+                              color: dashCategory === f.id ? '#0B4F46' : '#4A4A6A',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {dashSubTab === 'alerts' && (
+                      <div style={{ display: 'flex', gap: '4px' }}>
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            { id: 'pending_alerts', label: 'Pending' },
+                            { id: 'watched', label: 'Watched VIP' }
+                          ] as const
+                        ).map(f => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setDashCategory(f.id)}
+                            style={{
+                              height: '28px',
+                              padding: '0 10px',
+                              borderRadius: '4px',
+                              border: dashCategory === f.id ? '1px solid #0B4F46' : '1px solid #DCDCE4',
+                              background: dashCategory === f.id ? '#E4F2EF' : '#FFFFFF',
+                              color: dashCategory === f.id ? '#0B4F46' : '#4A4A6A',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <input
+                      className="in"
+                      style={{ height: '28px', width: '210px', fontSize: '12px' }}
+                      placeholder={`Filter ${dashSubTab}...`}
+                      value={dashSearch}
+                      onChange={e => setDashSearch(e.target.value)}
+                    />
+                  </div>
                 </div>
-                <div style={{ overflowY: 'auto', flex: 1 }}>
-                  {(() => {
-                    const activeRules = rules.filter(r => r.enabled === 1);
-                    if (activeRules.length === 0) {
+              )}
+
+              {/* Overview Face: Minimal 2-Column Top + 3 Summary Cards with View All */}
+              {dashSubTab === 'overview' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: '14px' }}>
+                    {/* Weekly Message Volume */}
+                    <div className="card" style={{ display: 'flex', flexDirection: 'column', minHeight: '250px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>Messages This Week</div>
+                        <span className="dash-tag" style={{ background: '#F6F6F9', color: '#0B4F46', border: '1px solid #DCDCE4' }}>
+                          {stats.messagesToday ?? 0} today
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'flex-end', gap: '12px', flex: 1, marginTop: '14px', minHeight: '145px', borderBottom: '1px solid #EAEAEF', paddingBottom: '8px' }}>
+                        {(stats.weeklyActivity || [
+                          { day: 'Mon', count: 0, heightPercent: 4 },
+                          { day: 'Tue', count: 0, heightPercent: 4 },
+                          { day: 'Wed', count: 0, heightPercent: 4 },
+                          { day: 'Thu', count: 0, heightPercent: 4 },
+                          { day: 'Fri', count: 0, heightPercent: 4 },
+                          { day: 'Sat', count: 0, heightPercent: 4 },
+                          { day: 'Sun', count: 0, heightPercent: 4 },
+                        ]).map((item, idx) => (
+                          <div
+                            key={idx}
+                            title={`${item.day}: ${item.count} total (${item.incoming ?? 0} incoming, ${item.outgoing ?? 0} outgoing)`}
+                            style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'flex-end', alignItems: 'center' }}
+                          >
+                            <span className="mut" style={{ fontSize: '10.5px', fontWeight: 600, marginBottom: '4px', fontVariantNumeric: 'tabular-nums' }}>
+                              {item.count > 0 ? item.count : ''}
+                            </span>
+                            <div
+                              style={{
+                                width: '100%',
+                                maxWidth: '40px',
+                                height: `${item.heightPercent}%`,
+                                background: item.count > 0 ? '#0B4F46' : '#EAEAEF',
+                                borderRadius: '2px 2px 0 0',
+                                transition: 'height 0.35s ease'
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }} className="mut">
+                        {(stats.weeklyActivity || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({ day }))).map((item, i) => (
+                          <span key={i} style={{ flex: 1, textAlign: 'center', fontSize: '11px', fontWeight: 600 }}>{item.day}</span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Applied Rules (Top 4 + View All) */}
+                    <div className="card" style={{ display: 'flex', flexDirection: 'column', minHeight: '250px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                        <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>Applied Rules</div>
+                        <button
+                          type="button"
+                          onClick={() => setDashSubTab('rules')}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            color: '#0B4F46',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          View All →
+                        </button>
+                      </div>
+                      <div style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        {activeRules.length === 0 ? (
+                          <div className="mut" style={{ textAlign: 'center', marginTop: '56px' }}>
+                            No active rules applied yet.
+                          </div>
+                        ) : (
+                          activeRules.slice(0, 4).map(rule => {
+                            const summary = ruleSummaries.find(s => s.rule.id === rule.id);
+                            const totalMatches = summary ? summary.total_matches : 0;
+                            const totalChats = summary ? summary.total_chats : 0;
+                            const actionLabel = !autoRepliesEnabled && rule.action === 'Auto-reply'
+                              ? 'Filter & Highlight'
+                              : rule.action;
+                            return (
+                              <div
+                                className="li"
+                                key={`dash-rule-${rule.id}`}
+                                onClick={() => { setTab('inbox'); openRuleDrilldown(rule); }}
+                                style={{ padding: '8px 10px' }}
+                                title="Inspect matching messages in Inbox"
+                              >
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#181826', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {rule.name}
+                                  </div>
+                                  <div className="mut" style={{ fontSize: '11px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    Found in {totalChats} {totalChats === 1 ? 'chat' : 'chats'}{actionLabel && actionLabel !== 'Filter & Highlight' ? ` · ${actionLabel}` : ''}
+                                  </div>
+                                </div>
+                                <span
+                                  style={{
+                                    background: totalMatches > 0 ? '#00A884' : '#EAEAEF',
+                                    color: totalMatches > 0 ? '#FFFFFF' : '#666687',
+                                    borderRadius: '10px',
+                                    minWidth: '18px',
+                                    height: '18px',
+                                    padding: '0 5px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    flexShrink: 0
+                                  }}
+                                  title={`${totalMatches} matched ${totalMatches === 1 ? 'message' : 'messages'}`}
+                                >
+                                  {totalMatches}
+                                </span>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3 Clean Summary Cards: Enough Data on Face + View All */}
+                  <div className="dash-cards-grid">
+                    <div className="dash-summary-card">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>Unread &amp; Inbox</div>
+                        <span className="dash-tag" style={{ background: unreadChats.length > 0 ? '#FEF3C7' : '#EAFBE7', color: unreadChats.length > 0 ? '#B45309' : '#1B6E2D' }}>
+                          {unreadChats.length} Unread
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12.5px', color: '#4A4A6A', lineHeight: 1.45, minHeight: '38px' }}>
+                        {topUnreadOrActiveChat ? (
+                          <>
+                            <b>{topUnreadOrActiveChat.name || topUnreadOrActiveChat.display_jid || topUnreadOrActiveChat.jid}</b>
+                            {topUnreadOrActiveChat.unread_count > 0 ? ` (${topUnreadOrActiveChat.unread_count})` : ''} —{' '}
+                            {(topUnreadOrActiveChat.last_message || 'No text preview').slice(0, 68)}
+                            {(topUnreadOrActiveChat.last_message || '').length > 68 ? '…' : ''}
+                          </>
+                        ) : (
+                          'No synced chats yet.'
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid #EAEAEF' }}>
+                        <span className="mut" style={{ fontSize: '11.5px', marginTop: 0 }}>{validChats.length} total chats</span>
+                        <button type="button" className="btn btn-secondary" style={{ height: '28px', padding: '0 10px', fontSize: '12px' }} onClick={() => setDashSubTab('chats')}>
+                          View All →
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="dash-summary-card">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>Alerts &amp; VIPs</div>
+                        <span className="dash-tag" style={{ background: alertCounts.pending > 0 ? '#FCECEA' : '#EAFBE7', color: alertCounts.pending > 0 ? '#B72B1F' : '#1B6E2D' }}>
+                          {alertCounts.pending} Pending
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12.5px', color: '#4A4A6A', lineHeight: 1.45, minHeight: '38px' }}>
+                        {latestPendingAlert ? (
+                          <>
+                            <b>{latestPendingAlert.sender_name || latestPendingAlert.watched_person_name || 'Member'}</b> in{' '}
+                            <b>{latestPendingAlert.chat_name || 'Group'}</b>: “{(latestPendingAlert.message_text || 'Attachment').slice(0, 62)}
+                            {(latestPendingAlert.message_text || '').length > 62 ? '…' : ''}”
+                          </>
+                        ) : (
+                          `All clear across ${watchedPeople.length} watched VIP(s).`
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid #EAEAEF' }}>
+                        <span className="mut" style={{ fontSize: '11.5px', marginTop: 0 }}>{alertCounts.replied} resolved</span>
+                        <button type="button" className="btn btn-secondary" style={{ height: '28px', padding: '0 10px', fontSize: '12px' }} onClick={() => setDashSubTab('alerts')}>
+                          View All →
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="dash-summary-card">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>Audit Activity</div>
+                        <span className="dash-tag" style={{ background: '#F6F6F9', color: '#4A4A6A', border: '1px solid #DCDCE4' }}>
+                          {auditCounts.total} Logs
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12.5px', color: '#4A4A6A', lineHeight: 1.45, minHeight: '38px' }}>
+                        <b>{auditCounts.manualReplies}</b> manual replies · <b>{auditCounts.alertsReplied}</b> alerts resolved · <b>{auditCounts.alertsCreated}</b> alerts raised.
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid #EAEAEF' }}>
+                        <span className="mut" style={{ fontSize: '11.5px', marginTop: 0 }}>
+                          {auditLogs[0] ? `Latest ${formatChatListTime(auditLogs[0].created_at)}` : 'No events yet'}
+                        </span>
+                        <button type="button" className="btn btn-secondary" style={{ height: '28px', padding: '0 10px', fontSize: '12px' }} onClick={() => setDashSubTab('activity')}>
+                          View All →
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Chats Tab */}
+              {dashSubTab === 'chats' && (
+                <div className="dash-cards-grid">
+                  {filteredChatsForDash.length === 0 ? (
+                    <div className="card" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '40px 20px' }}>
+                      <div className="mut">No chats match the current filter or search query.</div>
+                    </div>
+                  ) : (
+                    filteredChatsForDash.slice(0, 18).map(c => {
+                      const isGrp = c.is_group ?? c.jid.endsWith('@g.us');
+                      const chatDisplay = c.name || c.display_jid || c.jid;
                       return (
-                        <div className="mut" style={{ textAlign: 'center', marginTop: '60px' }}>
-                          No active rules applied yet.<br />Enable or create a rule in Rules to monitor chats.
+                        <div key={c.jid} className="dash-summary-card">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                            <Avatar jid={c.jid} initials={getInitials(chatDisplay)} isGroup={isGrp} version={c.avatar_ver} size={34} />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#181826', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={chatDisplay}>
+                                {chatDisplay}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '3px', flexWrap: 'wrap' }}>
+                                <span className="dash-tag" style={{ background: isGrp ? '#E0F2FE' : '#E4F2EF', color: isGrp ? '#0369A1' : '#0B4F46' }}>
+                                  {isGrp ? 'GROUP' : 'DIRECT'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', minHeight: '36px' }}>
+                            <div style={{ flex: 1, minWidth: 0, fontSize: '12px', color: '#4A4A6A', lineHeight: 1.45, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                              {c.last_message || 'No recent message text'}
+                            </div>
+                            {(c.unread_count || 0) > 0 && (
+                              <span
+                                style={{
+                                  background: '#00A884',
+                                  color: '#FFFFFF',
+                                  borderRadius: '10px',
+                                  minWidth: '18px',
+                                  height: '18px',
+                                  padding: '0 5px',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                  flexShrink: 0
+                                }}
+                              >
+                                {c.unread_count}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: 'auto', paddingTop: '8px', borderTop: '1px solid #EAEAEF' }}>
+                            <button type="button" className="btn btn-secondary" style={{ height: '30px', padding: '0 10px', fontSize: '12px' }} onClick={() => openGroupComposeModal(c.jid)}>
+                              Reply
+                            </button>
+                            <button type="button" className="btn" style={{ height: '30px', padding: '0 12px', fontSize: '12px' }} onClick={() => { handleSelectChat(c.jid); setTab('inbox'); }}>
+                              Open Chat
+                            </button>
+                          </div>
                         </div>
                       );
-                    }
-                    return activeRules.map((rule) => {
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* Alerts Tab */}
+              {dashSubTab === 'alerts' && (
+                <div className="dash-cards-grid">
+                  {filteredAlertsForDash.length === 0 ? (
+                    <div className="card" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '40px 20px' }}>
+                      <div className="mut">No alerts match this filter.</div>
+                    </div>
+                  ) : (
+                    filteredAlertsForDash.slice(0, 18).map(a => {
+                      const isPending = a.status === 'pending';
+                      return (
+                        <div key={a.id} className="dash-summary-card">
+                          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#181826', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {a.sender_name || a.watched_person_name || 'Member'}
+                              </div>
+                              <div className="mut" style={{ fontSize: '11.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {a.chat_name || a.chat_jid} · {formatChatListTime(a.message_timestamp)}
+                              </div>
+                            </div>
+                            <span className="dash-tag" style={{ background: isPending ? '#FCECEA' : '#EAFBE7', color: isPending ? '#B72B1F' : '#1B6E2D' }}>
+                              {isPending ? 'PENDING' : 'REPLIED'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#4A4A6A', lineHeight: 1.45, minHeight: '36px', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                            {a.message_text || 'Attachment / Media'}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: 'auto', paddingTop: '8px', borderTop: '1px solid #EAEAEF' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                              onClick={() => {
+                                if (!chats.some(c => c.jid === a.chat_jid)) {
+                                  setDirectChatPreview({
+                                    jid: a.chat_jid,
+                                    name: a.chat_name || a.sender_name || a.chat_jid,
+                                    is_group: a.chat_jid.endsWith('@g.us'),
+                                    last_message: a.message_text || '',
+                                    last_message_time: a.message_timestamp || 0,
+                                    unread_count: 0
+                                  });
+                                }
+                                setFilterRuleId(null);
+                                setFilterIsolateOnly(false);
+                                setTab('inbox');
+                                handleSelectChat(a.chat_jid, a.message_id || undefined);
+                              }}
+                            >
+                              Open Chat
+                            </button>
+                            <button type="button" className="btn" style={{ height: '30px', padding: '0 12px', fontSize: '12px' }} onClick={() => { setAlertFilter(isPending ? 'pending' : 'replied'); setTab('alerts'); }}>
+                              {isPending ? 'Reply Alert' : 'View Alert'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* Rules Tab */}
+              {dashSubTab === 'rules' && (
+                <div className="dash-cards-grid">
+                  {filteredRulesForDash.length === 0 ? (
+                    <div className="card" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '40px 20px' }}>
+                      <div className="mut">No automation rules found. Create one in Automations.</div>
+                    </div>
+                  ) : (
+                    filteredRulesForDash.map(rule => {
                       const summary = ruleSummaries.find(s => s.rule.id === rule.id);
                       const totalMatches = summary ? summary.total_matches : 0;
                       const totalChats = summary ? summary.total_chats : 0;
-                      const keywords = rule.keyword ? rule.keyword.split(',').map(k => k.trim()).filter(Boolean) : [];
-                      const detailParts = [
-                        keywords.length > 0 ? keywords.slice(0, 3).join(', ') + (keywords.length > 3 ? ` +${keywords.length - 3}` : '') : null,
-                        rule.target_chats && rule.target_chats.length > 0 ? `${rule.target_chats.length} chat${rule.target_chats.length === 1 ? '' : 's'}` : rule.condition || 'All chats',
-                        totalMatches > 0 ? `${totalMatches} match${totalMatches === 1 ? '' : 'es'} in ${totalChats} chat${totalChats === 1 ? '' : 's'}` : 'No matches yet'
-                      ].filter(Boolean);
-
+                      const actionLabel = !autoRepliesEnabled && rule.action === 'Auto-reply'
+                        ? 'Filter & Highlight (Auto-reply off)'
+                        : rule.action;
                       return (
-                        <div
-                          className="li"
-                          key={rule.id}
-                          onClick={() => setTab('automations')}
-                          style={{ cursor: 'pointer' }}
-                          title="Open in Rules"
-                        >
-                          <div className="av">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
-                            </svg>
-                          </div>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div key={rule.id} className="dash-summary-card">
+                          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                            <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#181826', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {rule.name}
                             </div>
-                            <div className="mut" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {detailParts.join(' · ')}
+                            <span className="dash-tag" style={{ background: rule.enabled === 1 ? '#EAFBE7' : '#F1F5F9', color: rule.enabled === 1 ? '#1B6E2D' : '#64748B' }}>
+                              {rule.enabled === 1 ? 'ACTIVE' : 'PAUSED'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#4A4A6A', lineHeight: 1.45, minHeight: '36px' }}>
+                            {rule.keyword ? <>Keywords: <b>{rule.keyword}</b> · </> : null}
+                            {totalMatches} matches in {totalChats} chats · {actionLabel}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: 'auto', paddingTop: '8px', borderTop: '1px solid #EAEAEF' }}>
+                            <button type="button" className="btn btn-secondary" style={{ height: '30px', padding: '0 10px', fontSize: '12px' }} onClick={() => { openEditRuleModal(rule); setTab('automations'); }}>
+                              Edit Rule
+                            </button>
+                            <button type="button" className="btn" style={{ height: '30px', padding: '0 12px', fontSize: '12px' }} onClick={() => { setTab('inbox'); openRuleDrilldown(rule); }}>
+                              View Matches
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* Activity Tab */}
+              {dashSubTab === 'activity' && (
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid #EAEAEF' }}>
+                    <div style={{ fontWeight: 700, fontSize: '14px', color: '#181826' }}>Recent Audit Activity</div>
+                    <button type="button" className="btn btn-secondary" style={{ height: '28px', padding: '0 10px', fontSize: '12px' }} onClick={() => setTab('audit')}>
+                      Full Audit Log
+                    </button>
+                  </div>
+                  {filteredAuditForDash.length === 0 ? (
+                    <div className="mut" style={{ textAlign: 'center', padding: '32px 0' }}>
+                      No recent audit events match the current filter.
+                    </div>
+                  ) : (
+                    filteredAuditForDash.slice(0, 20).map(entry => {
+                      const badge =
+                        entry.event_type === 'manual_reply_sent'
+                          ? { label: 'MANUAL REPLY', bg: '#EAFBE7', color: '#1B6E2D' }
+                          : entry.event_type === 'alert_created'
+                            ? { label: 'ALERT RAISED', bg: '#FCECEA', color: '#B72B1F' }
+                            : entry.event_type === 'alert_replied'
+                              ? { label: 'ALERT REPLIED', bg: '#E0F2FE', color: '#0369A1' }
+                              : { label: 'EVENT', bg: '#F1F5F9', color: '#475569' };
+                      return (
+                        <div
+                          key={entry.id}
+                          className="li"
+                          style={{ padding: '9px 10px' }}
+                          onClick={() => {
+                            if (entry.chat_jid) {
+                              handleSelectChat(entry.chat_jid, entry.message_id || undefined);
+                              setTab('inbox');
+                            }
+                          }}
+                        >
+                          <span className="dash-tag" style={{ background: badge.bg, color: badge.color, flexShrink: 0 }}>
+                            {badge.label}
+                          </span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#181826', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {entry.chat_name || entry.chat_jid || 'Workspace'}
+                              {entry.actor ? ` · ${entry.actor}` : ''}
+                            </div>
+                            <div className="mut" style={{ fontSize: '11.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {entry.summary || entry.details || '—'}
                             </div>
                           </div>
-                          <span className="pill pill-connected" style={{ fontSize: '10px', padding: '2px 7px', flexShrink: 0 }}>
-                            Active
+                          <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
+                            {formatChatListTime(entry.created_at)}
                           </span>
                         </div>
                       );
-                    });
-                  })()}
+                    })
+                  )}
                 </div>
-              </div>
+              )}
             </div>
-          </>
-        )}
+          );
+        })()}
 
         {/* ==================== INBOX TAB ==================== */}
         {tab === 'inbox' && (
@@ -4336,7 +5254,7 @@ export default function Home() {
                                 <span
                                   style={{
                                     fontSize: '11px',
-                                    color: hasUnread ? '#25D366' : (isDarkChat ? '#8696A0' : '#94A3B8'),
+                                    color: hasUnread ? '#00A884' : (isDarkChat ? '#8696A0' : '#94A3B8'),
                                     fontWeight: hasUnread ? 600 : 400,
                                     flexShrink: 0,
                                     marginLeft: '6px'
@@ -4389,7 +5307,7 @@ export default function Home() {
                               {hasUnread && (
                                 <span
                                   style={{
-                                    background: '#25D366',
+                                    background: '#00A884',
                                     color: '#FFFFFF',
                                     borderRadius: '10px',
                                     minWidth: '18px',
@@ -4596,13 +5514,16 @@ export default function Home() {
                       }}
                     >
                       <div
+                        ref={chatContentRef}
                         style={{
                           position: 'relative',
                           minHeight: '100%',
                           display: 'flex',
                           flexDirection: 'column',
                           gap: '8px',
-                          padding: activeMessageMenuId ? '10px 18px 220px 14px' : '10px 18px 72px 14px'
+                          padding: activeMessageMenuId
+                            ? '10px 18px 230px 14px'
+                            : (targetHighlightMsgId ? '10px 18px 40vh 14px' : '10px 18px 104px 14px')
                         }}
                       >
                       {activeMessageMenuId && (
@@ -4627,7 +5548,7 @@ export default function Home() {
                         }}>
                           <style>{`@keyframes wa-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}`}</style>
                           <svg width="40" height="40" viewBox="0 0 50 50" style={{ animation: 'wa-spin 0.85s linear infinite' }}>
-                            <circle cx="25" cy="25" r="20" fill="none" stroke="#25D366" strokeWidth="4.5" strokeDasharray="82 38" strokeLinecap="round"/>
+                            <circle cx="25" cy="25" r="20" fill="none" stroke="#00A884" strokeWidth="4.5" strokeDasharray="82 38" strokeLinecap="round"/>
                           </svg>
                           <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748B' }}>Loading messages…</span>
                         </div>
@@ -4640,12 +5561,18 @@ export default function Home() {
                         const scrollToMatch = (idx: number) => {
                           const msg = matchingMessagesInChat[idx];
                           if (!msg) return;
+                          pendingTargetScrollRef.current = null;
+                          clearRuleJumpDatePill();
                           setTargetHighlightMsgId(msg.id);
-                          const el = matchedMsgRefsMap.current.get(msg.id);
-                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          requestAnimationFrame(() => {
+                            scrollMessageHighlightToCenter(msg.id, true);
+                            scheduleRuleJumpDatePillAfterScroll(msg.timestamp);
+                          });
                         };
                         return (
-                          <div style={{
+                          <div
+                            data-rule-filter-banner="true"
+                            style={{
                             position: 'sticky',
                             top: 0,
                             zIndex: 25,
@@ -4749,6 +5676,7 @@ export default function Home() {
                               </button>
                               <button type="button"
                                 onClick={() => {
+                                  clearRuleJumpDatePill();
                                   setFilterRuleId(null);
                                   setTargetHighlightMsgId(null);
                                 }}
@@ -4819,19 +5747,18 @@ export default function Home() {
                             </div>
 
                             {group.messages.map((m, i) => {
-                              const messageMatchingRules = matchedRulesList
-                                .filter(item => item.matchingMessageIds.has(m.id))
-                                .map(item => item.rule);
-                              const rulesForMentionHighlight = activeFilteredRuleItem
-                                ? (activeFilteredRuleItem.matchingMessageIds.has(m.id) ? [activeFilteredRuleItem.rule] : [])
-                                : messageMatchingRules;
-                              const bubbleKeywords = Array.from(new Set([
-                                ...allActiveKeywords,
-                                ...getRuleMentionHighlightTerms(rulesForMentionHighlight, ownerInfo, selectedChat.jid)
-                              ]));
+                              const isRuleApplied = Boolean(activeFilteredRuleItem?.matchingMessageIds.has(m.id));
+                              const rulesForMentionHighlight = isRuleApplied && activeFilteredRuleItem
+                                ? [activeFilteredRuleItem.rule]
+                                : [];
+                              const bubbleKeywords = isRuleApplied && activeFilteredRuleItem
+                                ? Array.from(new Set([
+                                    ...activeFilteredRuleItem.matchedKeywords,
+                                    ...getRuleMentionHighlightTerms(rulesForMentionHighlight, ownerInfo, selectedChat.jid)
+                                  ]))
+                                : [];
                               const checkMentionHighlighted = (mentionName: string, targetJid: string | undefined) =>
                                 isSingleMentionMatched(mentionName, targetJid, rulesForMentionHighlight, ownerInfo, selectedChat.jid);
-                              const isRuleApplied = messageMatchingRules.length > 0;
                               const meta = getFileMeta(m);
                               const hasInlineText = !meta.isMedia || Boolean(meta.captionText);
                               const tickColor = isDarkChat ? '#8696A0' : '#667781';
@@ -4876,14 +5803,16 @@ export default function Home() {
                               );
 
                               const isMenuOpen = activeMessageMenuId === m.id;
+                              const isTargetHighlight = targetHighlightMsgId === m.id;
                               const copyableText = meta.isMedia ? meta.captionText : m.text;
 
                               return (
                                 <div
                                   key={m.id || `${group.dateKey}-${i}`}
+                                  data-msg-id={m.id}
                                   data-timestamp={m.timestamp}
                                   data-msg-menu-root={isMenuOpen ? 'true' : undefined}
-                                  ref={el => { if (isRuleApplied || targetHighlightMsgId === m.id) matchedMsgRefsMap.current.set(m.id, el); }}
+                                  ref={el => { if (isRuleApplied || isTargetHighlight) matchedMsgRefsMap.current.set(m.id, el); }}
                                   onClick={e => {
                                     const target = e.target as HTMLElement | null;
                                     if (target?.closest('a, button, [data-msg-menu-popover="true"]')) return;
@@ -4905,15 +5834,21 @@ export default function Home() {
                                     overflowWrap: 'anywhere',
                                     whiteSpace: 'pre-wrap',
                                     cursor: 'pointer',
-                                    transition: 'box-shadow 0.15s ease',
+                                    transition: 'box-shadow 0.15s ease, border-color 0.15s ease',
                                     boxShadow: isMenuOpen
                                       ? (isDarkChat
                                           ? '0 10px 28px rgba(0, 0, 0, 0.45)'
                                           : '0 8px 26px rgba(0, 0, 0, 0.16)')
-                                      : isRuleApplied
-                                        ? '0 1px 4px rgba(3, 105, 161, 0.25)'
-                                        : (isDarkChat ? '0 1px 2px rgba(0,0,0,0.28)' : '0 1px 2px rgba(0,0,0,0.06)'),
-                                    border: isRuleApplied ? '1.5px solid #38BDF8' : '1px solid transparent',
+                                      : isTargetHighlight
+                                        ? (isDarkChat
+                                            ? '0 0 0 4px rgba(0, 168, 132, 0.28), 0 6px 18px rgba(0, 0, 0, 0.35)'
+                                            : '0 0 0 4px rgba(0, 168, 132, 0.22), 0 4px 14px rgba(0, 128, 105, 0.18)')
+                                        : isRuleApplied
+                                          ? '0 1px 4px rgba(3, 105, 161, 0.25)'
+                                          : (isDarkChat ? '0 1px 2px rgba(0,0,0,0.28)' : '0 1px 2px rgba(0,0,0,0.06)'),
+                                    border: isTargetHighlight
+                                      ? '2px solid #00A884'
+                                      : (isRuleApplied ? '1.5px solid #38BDF8' : '1px solid transparent'),
                                     fontSize: '13px',
                                     color: isDarkChat ? '#E9EDEF' : '#111b21',
                                     lineHeight: '1.42'
@@ -5124,6 +6059,41 @@ export default function Home() {
 
                     </div>
 
+                    {/* Temporary Floating Date Pill after rule-match scroll stops */}
+                    {ruleJumpDatePill && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: `${ruleJumpDatePill.top}px`,
+                          left: '50%',
+                          transform: 'translateX(-50%)',
+                          zIndex: 26,
+                          pointerEvents: 'none',
+                          display: 'flex',
+                          justifyContent: 'center'
+                        }}
+                      >
+                        <span
+                          style={{
+                            background: isDarkChat ? '#182229' : 'rgba(255, 255, 255, 0.94)',
+                            boxShadow: '0 1px 4px rgba(11, 20, 26, 0.16)',
+                            borderRadius: '8px',
+                            padding: '5px 14px',
+                            textAlign: 'center',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: '12px',
+                            fontWeight: 500,
+                            color: isDarkChat ? '#8696A0' : '#54656F',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          {ruleJumpDatePill.label}
+                        </span>
+                      </div>
+                    )}
+
                     {/* Floating Scroll to Latest Messages Arrow Button */}
                     {showScrollBottomBtn && !activeMessageMenuId && (
                       <button
@@ -5167,6 +6137,7 @@ export default function Home() {
 
                     {/* Live Message Input (floating with frosted blur fade below) */}
                     <div
+                      data-chat-composer="true"
                       style={{
                         position: 'absolute',
                         left: 0,
@@ -5207,7 +6178,7 @@ export default function Home() {
                           borderRadius: '10px',
                           background: isDarkChat ? 'rgba(32, 44, 51, 0.85)' : 'rgba(255, 255, 255, 0.85)',
                           border: `1px solid ${isDarkChat ? '#2A3942' : '#D3DFD9'}`,
-                          borderLeft: '3px solid #25D366',
+                          borderLeft: '3px solid #00A884',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
@@ -5515,7 +6486,7 @@ export default function Home() {
                                       ? (isDarkChat ? '#2A3942' : '#DCFCE7')
                                       : (isDarkChat ? '#202C33' : '#F1F5F9'),
                                     color: showGroupMemberSearch
-                                      ? (isDarkChat ? '#25D366' : '#15803D')
+                                      ? (isDarkChat ? '#00A884' : '#008069')
                                       : (isDarkChat ? '#AEBAC1' : '#475569'),
                                     display: 'flex',
                                     alignItems: 'center',
@@ -5655,9 +6626,9 @@ export default function Home() {
                                               padding: '2px 8px',
                                               borderRadius: '6px',
                                               flexShrink: 0,
-                                              background: isDarkChat ? '#103529' : '#DCFCE7',
-                                              color: isDarkChat ? '#25D366' : '#15803D',
-                                              border: `1px solid ${isDarkChat ? '#1D5240' : '#BBF7D0'}`
+                                              background: isDarkChat ? '#103529' : '#D9FDD3',
+                                              color: isDarkChat ? '#00A884' : '#008069',
+                                              border: `1px solid ${isDarkChat ? '#1D5240' : '#B7E4C7'}`
                                             }}
                                             title={member.role === 'superadmin' ? 'Group Creator & Admin' : 'Group Admin'}
                                           >
@@ -5739,7 +6710,7 @@ export default function Home() {
                       {isDrilldownLoading ? (
                         <div style={{ textAlign: 'center', padding: '40px 0', color: '#94A3B8', fontSize: '12px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
                           <svg width="24" height="24" viewBox="0 0 50 50" style={{ animation: 'wa-spin 0.85s linear infinite' }}>
-                            <circle cx="25" cy="25" r="20" fill="none" stroke="#25D366" strokeWidth="4.5" strokeDasharray="82 38" strokeLinecap="round"/>
+                            <circle cx="25" cy="25" r="20" fill="none" stroke="#00A884" strokeWidth="4.5" strokeDasharray="82 38" strokeLinecap="round"/>
                           </svg>
                           <span>Scanning messages across all chats...</span>
                         </div>
@@ -5779,8 +6750,8 @@ export default function Home() {
                                     ? (isTarget ? '#133245' : (isCurrentChat ? '#0A332C' : '#202C33'))
                                     : (isTarget ? (m.chat_jid?.endsWith('@g.us') ? '#F0F9FF' : '#E9F5EF') : (isCurrentChat ? '#F0FDF4' : '#F8FAFC')),
                                   border: isDarkChat
-                                    ? (isTarget ? '1px solid #38BDF8' : (isCurrentChat ? '1.5px solid #25D366' : '1px solid #2A3942'))
-                                    : (isTarget ? (m.chat_jid?.endsWith('@g.us') ? '1px solid #BAE6FD' : '1px solid #C6E7D5') : (isCurrentChat ? '1.5px solid #22C55E' : '1px solid #E2E8F0')),
+                                    ? (isTarget ? '1px solid #38BDF8' : (isCurrentChat ? '1.5px solid #00A884' : '1px solid #2A3942'))
+                                    : (isTarget ? (m.chat_jid?.endsWith('@g.us') ? '1px solid #BAE6FD' : '1px solid #C6E7D5') : (isCurrentChat ? '1.5px solid #008069' : '1px solid #E2E8F0')),
                                   borderRadius: '8px',
                                   padding: '9px 10px',
                                   cursor: 'pointer',
@@ -5797,8 +6768,8 @@ export default function Home() {
                                     e.currentTarget.style.borderColor = isDarkChat ? '#38BDF8' : (m.chat_jid?.endsWith('@g.us') ? '#BAE6FD' : '#C6E7D5');
                                   } else {
                                     e.currentTarget.style.borderColor = isDarkChat
-                                      ? (isCurrentChat ? '#25D366' : '#2A3942')
-                                      : (isCurrentChat ? '#22C55E' : '#E2E8F0');
+                                      ? (isCurrentChat ? '#00A884' : '#2A3942')
+                                      : (isCurrentChat ? '#008069' : '#E2E8F0');
                                   }
                                 }}
                               >
@@ -5841,7 +6812,7 @@ export default function Home() {
                                     </div>
                                     <span
                                       style={{
-                                        background: '#25D366',
+                                        background: '#00A884',
                                         color: '#FFFFFF',
                                         borderRadius: '10px',
                                         minWidth: '18px',
@@ -5876,8 +6847,8 @@ export default function Home() {
                           <span>Applied rules</span>
                           {rules.length > 0 && (
                             <span style={{
-                              background: isDarkChat ? '#0A332C' : '#DCFCE7',
-                              color: isDarkChat ? '#25D366' : '#15803D',
+                              background: isDarkChat ? '#0A332C' : '#D9FDD3',
+                              color: isDarkChat ? '#00A884' : '#008069',
                               fontSize: '11px',
                               fontWeight: 700,
                               borderRadius: '12px',
@@ -5928,36 +6899,61 @@ export default function Home() {
                           return (
                             <div
                               key={rule.id}
+                              role="button"
+                              tabIndex={0}
+                              title={
+                                isFilteringThisChat
+                                  ? (totalMatches > 0 ? 'Click again to view all matches' : 'Active (0 matches)')
+                                  : 'Click to activate rule'
+                              }
+                              onClick={() => {
+                                if (isFilteringThisChat) {
+                                  if (totalMatches > 0) openRuleDrilldown(rule);
+                                  return;
+                                }
+                                activateRuleInChat(rule);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  (e.currentTarget as HTMLDivElement).click();
+                                }
+                              }}
                               style={{
                                 background: isDarkChat
                                   ? (isFilteringThisChat ? '#0A332C' : '#202C33')
                                   : (isFilteringThisChat ? '#F0FDF4' : '#F8FAFC'),
                                 border: isDarkChat
-                                  ? (isFilteringThisChat ? '1.5px solid #25D366' : '1px solid #2A3942')
-                                  : (isFilteringThisChat ? '1.5px solid #22C55E' : '1px solid #E2E8F0'),
+                                  ? (isFilteringThisChat ? '1.5px solid #00A884' : '1px solid #2A3942')
+                                  : (isFilteringThisChat ? '1.5px solid #008069' : '1px solid #E2E8F0'),
                                 borderRadius: '8px',
                                 padding: '10px 12px',
-                                transition: 'all 0.15s ease'
+                                transition: 'all 0.15s ease',
+                                cursor: 'pointer'
                               }}
                             >
                               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                                 <div style={{ fontWeight: 600, fontSize: '13px', color: isDarkChat ? '#E9EDEF' : '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={rule.name}>
                                   {rule.name}
                                 </div>
-                                <span style={{
-                                  fontSize: '10px',
-                                  fontWeight: 700,
-                                  padding: '2px 7px',
-                                  borderRadius: '10px',
-                                  background: isDarkChat
-                                    ? (totalMatches > 0 ? '#0A332C' : '#2A3942')
-                                    : (totalMatches > 0 ? '#DCFCE7' : '#F1F5F9'),
-                                  color: isDarkChat
-                                    ? (totalMatches > 0 ? '#25D366' : '#AEBAC1')
-                                    : (totalMatches > 0 ? '#166534' : '#64748B'),
-                                  flexShrink: 0
-                                }}>
-                                  {totalMatches} {totalMatches === 1 ? 'msg' : 'msgs'}
+                                <span
+                                  style={{
+                                    background: totalMatches > 0 ? '#00A884' : (isDarkChat ? '#2A3942' : '#F1F5F9'),
+                                    color: totalMatches > 0 ? '#FFFFFF' : (isDarkChat ? '#AEBAC1' : '#64748B'),
+                                    borderRadius: '10px',
+                                    minWidth: '18px',
+                                    height: '18px',
+                                    padding: '0 5px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    flexShrink: 0
+                                  }}
+                                  title={`${totalMatches} matched ${totalMatches === 1 ? 'message' : 'messages'}`}
+                                >
+                                  {totalMatches}
                                 </span>
                               </div>
 
@@ -6002,8 +6998,8 @@ export default function Home() {
                                 {thisChatCount > 0 && (
                                   <span style={{
                                     fontSize: '10px',
-                                    background: isDarkChat ? '#0A332C' : '#DCFCE7',
-                                    color: isDarkChat ? '#25D366' : '#166534',
+                                    background: isDarkChat ? '#0A332C' : '#D9FDD3',
+                                    color: isDarkChat ? '#00A884' : '#008069',
                                     padding: '1px 6px',
                                     borderRadius: '4px',
                                     fontWeight: 700,
@@ -6023,7 +7019,10 @@ export default function Home() {
                               <div style={{ marginTop: '9px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                 <button
                                   type="button"
-                                  onClick={() => openRuleDrilldown(rule)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openRuleDrilldown(rule);
+                                  }}
                                   style={{
                                     flex: 1,
                                     background: isDarkChat ? '#182229' : '#FFFFFF',
@@ -6046,16 +7045,21 @@ export default function Home() {
                                 {thisChatCount > 0 && (
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      const nextRuleId = isFilteringThisChat ? null : rule.id;
-                                      setFilterRuleId(nextRuleId);
-                                      setTargetHighlightMsgId(null);
-                                      setFilterMatchIdx(0);
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isFilteringThisChat) {
+                                        pendingTargetScrollRef.current = null;
+                                        setFilterRuleId(null);
+                                        setTargetHighlightMsgId(null);
+                                        setFilterMatchIdx(0);
+                                      } else {
+                                        activateRuleInChat(rule);
+                                      }
                                     }}
                                     style={{
-                                      background: isFilteringThisChat ? '#22C55E' : (isDarkChat ? '#0A332C' : '#F0FDF4'),
-                                      color: isFilteringThisChat ? '#FFFFFF' : (isDarkChat ? '#25D366' : '#15803D'),
-                                      border: `1px solid ${isDarkChat ? '#15803D' : '#86EFAC'}`,
+                                      background: isFilteringThisChat ? '#008069' : (isDarkChat ? '#0A332C' : '#EDF9F0'),
+                                      color: isFilteringThisChat ? '#FFFFFF' : (isDarkChat ? '#00A884' : '#008069'),
+                                      border: `1px solid ${isDarkChat ? '#008069' : '#B7E4C7'}`,
                                       borderRadius: '5px',
                                       padding: '4px 8px',
                                       fontSize: '11px',
@@ -6132,25 +7136,6 @@ export default function Home() {
                     ? `Tracks new messages from watched people and flags messages not replied to after ${alertConfig.thresholdHours}h`
                     : 'Tracks new messages from watched people from the moment they are added'}
                 </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span className="pill pill-disconnected">{alertCounts.pending} Pending</span>
-                <span className="pill pill-connected">{alertCounts.replied} Replied</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => openGroupComposeModal()}
-                >
-                  Compose Manual Reply
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={isScanningAlerts}
-                  onClick={handleScanAlerts}
-                >
-                  {isScanningAlerts ? 'Scanning...' : 'Scan Recent History'}
-                </button>
               </div>
             </div>
 
@@ -6279,9 +7264,9 @@ export default function Home() {
                             justifyContent: 'space-between',
                             gap: '10px',
                             padding: '9px 12px',
-                            borderRadius: '12px',
-                            border: '1px solid #E1EBE5',
-                            background: '#F8FBF9'
+                            borderRadius: '4px',
+                            border: '1px solid #DCDCE4',
+                            background: '#F6F6F9'
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
@@ -6451,30 +7436,23 @@ export default function Home() {
                     </button>
                   </div>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    {(() => {
-                      const thresholdMs = (alertConfig.thresholdHours || 2) * 3600000;
-                      const notRepliedCount = alertCounts.unansweredPending ?? alerts.filter(a => a.status === 'pending' && (a.alert_type === 'unanswered_2h' || Date.now() - (a.message_timestamp || 0) >= thresholdMs)).length;
-                      const pills = [
+                    {(
+                      [
                         { id: 'all' as const, label: `All (${alertCounts.total})` },
                         { id: 'pending' as const, label: `Pending (${alertCounts.pending})` },
-                        ...(alertConfig.unansweredEnabled
-                          ? [{ id: 'unanswered_2h' as const, label: `Not Replied > ${alertConfig.thresholdHours}h (${notRepliedCount})` }]
-                          : []),
-                        { id: 'watched_person' as const, label: `Watched (${alertCounts.watchedPending ?? alerts.filter(a => a.alert_type !== 'unanswered_2h' && a.status === 'pending').length})` },
                         { id: 'replied' as const, label: `Replied (${alertCounts.replied})` }
-                      ];
-                      return pills.map(pill => (
-                        <button
-                          key={pill.id}
-                          type="button"
-                          className={`pill ${alertFilter === pill.id ? 'pill-connected' : 'pill-connecting'}`}
-                          style={{ border: 'none', cursor: 'pointer', fontSize: '11px', padding: '4px 10px' }}
-                          onClick={() => setAlertFilter(pill.id)}
-                        >
-                          {pill.label}
-                        </button>
-                      ));
-                    })()}
+                      ] as const
+                    ).map(pill => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        className={`pill ${alertFilter === pill.id ? 'pill-connected' : 'pill-connecting'}`}
+                        style={{ border: 'none', cursor: 'pointer', fontSize: '11px', padding: '4px 10px' }}
+                        onClick={() => setAlertFilter(pill.id)}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -6486,10 +7464,6 @@ export default function Home() {
                       if (alertFilter === 'all') return true;
                       if (alertFilter === 'pending') return a.status === 'pending';
                       if (alertFilter === 'replied') return a.status === 'replied';
-                      if (alertFilter === 'unanswered_2h') {
-                        return a.status === 'pending' && (a.alert_type === 'unanswered_2h' || (Date.now() - (a.message_timestamp || 0) >= thresholdMs));
-                      }
-                      if (alertFilter === 'watched_person') return a.alert_type !== 'unanswered_2h';
                       return true;
                     });
                     if (visibleAlerts.length === 0) {
@@ -6533,9 +7507,9 @@ export default function Home() {
                         <div
                           key={a.id}
                           style={{
-                            border: isReplied ? '1px solid #D1FAE5' : ((isUnanswered2h || isOverduePending) ? '1px solid #FDE68A' : '1px solid #FECACA'),
+                            border: isReplied ? '1px solid #C6EBC0' : ((isUnanswered2h || isOverduePending) ? '1px solid #F3DC9F' : '1px solid #F5C2BD'),
                             background: isReplied ? '#F9FEFB' : ((isUnanswered2h || isOverduePending) ? '#FFFDF5' : '#FFFBFB'),
-                            borderRadius: '14px',
+                            borderRadius: '4px',
                             padding: '13px 15px',
                             display: 'flex',
                             flexDirection: 'column',
@@ -6669,8 +7643,20 @@ export default function Home() {
                                 className="btn btn-secondary"
                                 style={{ height: '26px', padding: '0 10px', fontSize: '11px', flexShrink: 0 }}
                                 onClick={() => {
+                                  if (!chats.some(c => c.jid === a.chat_jid)) {
+                                    setDirectChatPreview({
+                                      jid: a.chat_jid,
+                                      name: a.chat_name || a.sender_name || a.chat_jid,
+                                      is_group: a.chat_jid.endsWith('@g.us'),
+                                      last_message: a.message_text || '',
+                                      last_message_time: a.message_timestamp || 0,
+                                      unread_count: 0
+                                    });
+                                  }
+                                  setFilterRuleId(null);
+                                  setFilterIsolateOnly(false);
                                   setTab('inbox');
-                                  handleSelectChat(a.chat_jid, a.message_id);
+                                  handleSelectChat(a.chat_jid, a.message_id || undefined);
                                 }}
                               >
                                 Open Chat
@@ -6815,7 +7801,7 @@ export default function Home() {
                           </div>
                         ) : null}
                         <div className="mut" style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px' }}>
-                          Apply to: {formatRuleApplyToLabel(rule)} · Action: {rule.action}
+                          Apply to: {formatRuleApplyToLabel(rule)} · Action: {!autoRepliesEnabled && rule.action === 'Auto-reply' ? 'Filter & Highlight (Auto-reply off)' : rule.action}
                         </div>
                       </div>
 
@@ -6985,18 +7971,18 @@ export default function Home() {
                   <div className="k">THEN ACTION</div>
                   <span style={{ fontSize: '11px', color: '#64748B' }}>Rule behavior when reading messages:</span>
                   <CustomSelect
-                    value={ruleAction}
+                    value={!autoRepliesEnabled && ruleAction === 'Auto-reply' ? 'Filter & Highlight' : ruleAction}
                     onChange={setRuleAction}
                     marginTop="4px"
                     height={34}
                     options={[
                       { value: 'Filter & Highlight', label: 'Filter & Highlight in Inbox' },
                       { value: 'Flag message', label: 'Flag message with badge' },
-                      { value: 'Auto-reply', label: 'Send auto-reply template (Optional)' }
+                      ...(autoRepliesEnabled ? [{ value: 'Auto-reply', label: 'Send auto-reply template (Optional)' }] : [])
                     ]}
                   />
 
-                  {ruleAction === 'Auto-reply' && (
+                  {autoRepliesEnabled && ruleAction === 'Auto-reply' && (
                     <div style={{ marginTop: '8px' }}>
                       <span style={{ fontSize: '11px', color: '#64748B' }}>Auto-reply template text:</span>
                       <textarea
@@ -7437,7 +8423,7 @@ export default function Home() {
                       width: '46px',
                       height: '46px',
                       borderRadius: '50%',
-                      background: 'linear-gradient(135deg, #25D366 0%, #128C7E 100%)',
+                      background: 'linear-gradient(135deg, #00A884 0%, #075E54 100%)',
                       color: '#FFFFFF',
                       display: 'flex',
                       alignItems: 'center',
@@ -7485,7 +8471,7 @@ export default function Home() {
                           {profile.displayName}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#667781', marginTop: '2px', flexWrap: 'wrap' }}>
-                          <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: '#25D366' }} />
+                          <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: '#00A884' }} />
                           <span style={{ fontWeight: 500, color: '#008069' }}>Active</span>
                           {profile.showPhoneSubline && (
                             <>
@@ -7816,254 +8802,323 @@ export default function Home() {
         {/* ==================== SETTINGS TAB ==================== */}
         {tab === 'settings' && (
           <>
-            <div className="header-row">
+            <div className="header-row" style={{ paddingBottom: '12px', borderBottom: '1px solid #DCDCE4' }}>
               <div>
                 <h1 className="h1">Settings</h1>
-                <div className="mut">Control which WhatsApp chats are synced and visible in the dashboard</div>
+                <div className="mut">Control chat sync visibility, theme, sync history, and automation behavior</div>
               </div>
               <span className="pill pill-connected">
                 Active: {chatScope === 'groups' ? 'Group chats only' : chatScope === 'direct' ? 'One-on-one only' : 'All chats'}
               </span>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '16px', alignItems: 'start' }}>
-            <div className="card" style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>Chat Sync &amp; Visibility Scope</div>
-                <div className="mut" style={{ marginTop: '3px' }}>
-                  Select whether to sync and display group chats only, 1-on-1 chats only, or all chats. Click Sync Now to apply immediately.
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {CHAT_SCOPE_OPTIONS.map(opt => {
-                  const checked = pendingScope === opt.id;
-                  return (
-                    <label
-                      key={opt.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: '12px',
-                        padding: '13px 16px',
-                        borderRadius: '14px',
-                        border: checked ? '1.5px solid #25D366' : '1px solid #E1EBE5',
-                        background: checked ? '#F2FBF5' : '#FFFFFF',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => setPendingScope(opt.id)}
-                        style={{
-                          width: '17px',
-                          height: '17px',
-                          marginTop: '2px',
-                          accentColor: '#25D366',
-                          cursor: 'pointer',
-                          flexShrink: 0
-                        }}
-                      />
-                      <div style={{ flex: 1 }}>
-                        <div style={{ fontWeight: 600, fontSize: '13px', color: '#0B1F1A', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span>{opt.title}</span>
-                          {chatScope === opt.id && (
-                            <span style={{ fontSize: '10px', fontWeight: 700, background: '#DFF8E9', color: '#0A6B3A', padding: '2px 8px', borderRadius: '9999px' }}>
-                              Current
-                            </span>
-                          )}
-                        </div>
-                        <div className="mut" style={{ marginTop: '2px', fontSize: '12px' }}>{opt.desc}</div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '6px', borderTop: '1px solid #EDF2EF', gap: '12px' }}>
-                <div className="mut" style={{ fontSize: '12px' }}>
-                  {syncStatus.message || 'Ready to sync'}
-                </div>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={isSyncInProgress}
-                  onClick={() => handleApplyChatScopeAndSync(pendingScope, true)}
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    style={{ animation: isSyncInProgress ? 'spin 0.75s linear infinite' : 'none' }}
-                  >
-                    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-                  </svg>
-                  {isSyncInProgress ? 'Syncing...' : 'Sync Now'}
-                </button>
-              </div>
-            </div>
-
-            {/* Sync History Card */}
-            <div className="card" style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '16px', alignItems: 'stretch' }}>
+              {/* Card 1 (Row 1, Col 1): Chat Sync & Visibility Scope */}
+              <div className="card" style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>Sync History</div>
+                  <div style={{ fontWeight: 700, fontSize: '15px', color: '#181826' }}>Chat Sync &amp; Visibility Scope</div>
                   <div className="mut" style={{ marginTop: '3px' }}>
-                    {syncStatus.state === 'syncing'
-                      ? 'Syncing latest messages and media from WhatsApp...'
-                      : `${chatScope === 'groups' ? 'Group chats' : chatScope === 'direct' ? '1-on-1 chats' : 'Direct & group chats'} synced live ${syncStatus.lastSyncedAt ? '· Last updated ' + formatMessageTime(syncStatus.lastSyncedAt) : ''}`}
+                    Select whether to sync and display group chats only, 1-on-1 chats only, or all chats. Click Sync Now to apply immediately.
                   </div>
                 </div>
-                {syncStatus.state === 'syncing' ? (
-                  <span className="pill pill-connecting">Sync in progress...</span>
-                ) : (
-                  <span className="pill pill-connected">Sync Complete · {chats.length} chats synced</span>
-                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
+                  {CHAT_SCOPE_OPTIONS.map(opt => {
+                    const checked = pendingScope === opt.id;
+                    return (
+                      <label
+                        key={opt.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: '12px',
+                          padding: '12px 14px',
+                          borderRadius: '4px',
+                          border: checked ? '1.5px solid #0B4F46' : '1px solid #DCDCE4',
+                          background: checked ? '#EDF9F4' : '#FFFFFF',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setPendingScope(opt.id)}
+                          style={{
+                            width: '16px',
+                            height: '16px',
+                            marginTop: '2px',
+                            accentColor: '#0B4F46',
+                            cursor: 'pointer',
+                            flexShrink: 0
+                          }}
+                        />
+                        <div style={{ flex: 1 }}>
+                          <div style={{ fontWeight: 600, fontSize: '13px', color: '#181826', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span>{opt.title}</span>
+                            {chatScope === opt.id && (
+                              <span className="dash-tag" style={{ background: '#E4F2EF', color: '#0B4F46' }}>
+                                Current
+                              </span>
+                            )}
+                          </div>
+                          <div className="mut" style={{ marginTop: '2px', fontSize: '12px' }}>{opt.desc}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '10px', borderTop: '1px solid #EAEAEF', gap: '12px', marginTop: 'auto' }}>
+                  <div className="mut" style={{ fontSize: '12px' }}>
+                    {syncStatus.message || 'Ready to sync'}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={isSyncInProgress}
+                    onClick={() => handleApplyChatScopeAndSync(pendingScope, true)}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      style={{ animation: isSyncInProgress ? 'spin 0.75s linear infinite' : 'none' }}
+                    >
+                      <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+                    </svg>
+                    {isSyncInProgress ? 'Syncing...' : 'Sync Now'}
+                  </button>
+                </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto', paddingRight: '6px' }}>
-                {syncHistory.length === 0 ? (
-                  <div className="mut" style={{ fontSize: '12px', padding: '8px 0' }}>
-                    Current status: {syncStatus.message || `Synced ${chats.length} chats`}
-                    {syncStatus.lastSyncedAt ? ` (${formatMessageTime(syncStatus.lastSyncedAt)})` : ''}. Click Sync Now to record a new entry.
+              {/* Card 2 (Row 1, Col 2): Sync History */}
+              <div className="card" style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '15px', color: '#181826' }}>Sync History</div>
+                    <div className="mut" style={{ marginTop: '3px' }}>
+                      {syncStatus.state === 'syncing'
+                        ? 'Syncing latest messages and media from WhatsApp...'
+                        : `${chatScope === 'groups' ? 'Group chats' : chatScope === 'direct' ? '1-on-1 chats' : 'Direct & group chats'} synced live ${syncStatus.lastSyncedAt ? '· Last updated ' + formatMessageTime(syncStatus.lastSyncedAt) : ''}`}
+                    </div>
                   </div>
-                ) : (
-                  syncHistory.map(item => {
-                    const dateLabel = formatChatListTime(item.created_at);
-                    const timeLabel = formatMessageTime(item.created_at);
-                    const formattedWhen =
-                      dateLabel && timeLabel && dateLabel === timeLabel
-                        ? `Today · ${timeLabel}`
-                        : [dateLabel, timeLabel].filter(Boolean).join(' · ');
-                    const displayMessage = (
-                      item.message || `Synced ${item.chats_count} chats · ${item.messages_count} messages`
-                    ).replace(/\s+&\s+/g, ' · ');
+                  {syncStatus.state === 'syncing' ? (
+                    <span className="pill pill-connecting">Sync in progress...</span>
+                  ) : (
+                    <span className="pill pill-connected">Sync Complete · {chats.length} chats synced</span>
+                  )}
+                </div>
 
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '260px', overflowY: 'auto', paddingRight: '4px', flex: 1 }}>
+                  {syncHistory.length === 0 ? (
+                    <div className="mut" style={{ fontSize: '12px', padding: '8px 0' }}>
+                      Current status: {syncStatus.message || `Synced ${chats.length} chats`}
+                      {syncStatus.lastSyncedAt ? ` (${formatMessageTime(syncStatus.lastSyncedAt)})` : ''}. Click Sync Now to record a new entry.
+                    </div>
+                  ) : (
+                    syncHistory.map(item => {
+                      const dateLabel = formatChatListTime(item.created_at);
+                      const timeLabel = formatMessageTime(item.created_at);
+                      const formattedWhen =
+                        dateLabel && timeLabel && dateLabel === timeLabel
+                          ? `Today · ${timeLabel}`
+                          : [dateLabel, timeLabel].filter(Boolean).join(' · ');
+                      const displayMessage = (
+                        item.message || `Synced ${item.chats_count} chats · ${item.messages_count} messages`
+                      ).replace(/\s+&\s+/g, ' · ');
+
+                      return (
+                        <div
+                          key={item.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            padding: '9px 12px',
+                            borderRadius: '4px',
+                            border: '1px solid #DCDCE4',
+                            background: '#F6F6F9'
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '12px', fontWeight: 600, color: '#181826' }}>
+                              {displayMessage}
+                            </div>
+                            <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
+                              Scope: {item.scope === 'groups' ? 'Group chats only' : item.scope === 'direct' ? 'One-on-one only' : 'All chats'}
+                            </div>
+                          </div>
+                          <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
+                            {formattedWhen}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Card 3 (Row 2, Col 1): Chat Window & Rule Filter Background */}
+              <div className="card" style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '15px', color: '#181826' }}>Chat Window &amp; Rule Filter Background</div>
+                  <div className="mut" style={{ marginTop: '3px' }}>
+                    Switch the Inbox chat window and right-hand rule filter sidebar between White (Light) and Black (Dark), just like WhatsApp.
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '12px', flex: 1, alignItems: 'stretch' }}>
+                  {(
+                    [
+                      {
+                        id: 'light' as const,
+                        title: 'White (Light)',
+                        desc: 'Classic light chat canvas & white rule sidebar',
+                        bgPreview: '#F5EFEB',
+                        bubbleOut: '#D9FDD3',
+                        bubbleIn: '#FFFFFF',
+                        borderPreview: '#D3DFD9'
+                      },
+                      {
+                        id: 'dark' as const,
+                        title: 'Black (Dark)',
+                        desc: 'WhatsApp dark chat canvas & dark rule sidebar',
+                        bgPreview: '#0B141A',
+                        bubbleOut: '#005C4B',
+                        bubbleIn: '#202C33',
+                        borderPreview: '#2A3942'
+                      }
+                    ] as const
+                  ).map(opt => {
+                    const selected = chatTheme === opt.id;
                     return (
-                      <div
-                        key={item.id}
+                      <label
+                        key={opt.id}
                         style={{
+                          flex: 1,
                           display: 'flex',
                           alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '10px',
-                          padding: '9px 12px',
-                          borderRadius: '12px',
-                          border: '1px solid #E1EBE5',
-                          background: '#F8FBF9'
+                          gap: '12px',
+                          padding: '13px 14px',
+                          borderRadius: '4px',
+                          border: selected ? '1.5px solid #0B4F46' : '1px solid #DCDCE4',
+                          background: selected ? '#EDF9F4' : '#FFFFFF',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease'
                         }}
                       >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: '12px', fontWeight: 600, color: '#0B1F1A' }}>
-                            {displayMessage}
-                          </div>
-                          <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>
-                            Scope: {item.scope === 'groups' ? 'Group chats only' : item.scope === 'direct' ? 'One-on-one only' : 'All chats'}
-                          </div>
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => setChatTheme(opt.id)}
+                          style={{
+                            width: '16px',
+                            height: '16px',
+                            accentColor: '#0B4F46',
+                            cursor: 'pointer',
+                            flexShrink: 0
+                          }}
+                        />
+                        <div
+                          style={{
+                            width: '40px',
+                            height: '32px',
+                            borderRadius: '4px',
+                            background: opt.bgPreview,
+                            border: `1px solid ${opt.borderPreview}`,
+                            padding: '4px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            flexShrink: 0
+                          }}
+                        >
+                          <div style={{ width: '65%', height: '8px', borderRadius: '2px', background: opt.bubbleIn }} />
+                          <div style={{ width: '65%', height: '8px', borderRadius: '2px', background: opt.bubbleOut, alignSelf: 'flex-end' }} />
                         </div>
-                        <span className="mut" style={{ fontSize: '11px', flexShrink: 0 }}>
-                          {formattedWhen}
-                        </span>
-                      </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: '13px', color: '#181826' }}>{opt.title}</div>
+                          <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>{opt.desc}</div>
+                        </div>
+                      </label>
                     );
-                  })
-                )}
-              </div>
-            </div>
-            </div>
-
-            {/* Chat & Rule Filter Background Theme Card */}
-            <div className="card" style={{ maxWidth: '640px', padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B1F1A' }}>Chat Window &amp; Rule Filter Background</div>
-                <div className="mut" style={{ marginTop: '3px' }}>
-                  Switch the Inbox chat window and right-hand rule filter sidebar between White (Light) and Black (Dark), just like WhatsApp.
+                  })}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: '12px' }}>
-                {(
-                  [
-                    {
-                      id: 'light' as const,
-                      title: 'White (Light)',
-                      desc: 'Classic light chat canvas & white rule sidebar',
-                      bgPreview: '#F5EFEB',
-                      bubbleOut: '#D9FDD3',
-                      bubbleIn: '#FFFFFF',
-                      borderPreview: '#D3DFD9'
-                    },
-                    {
-                      id: 'dark' as const,
-                      title: 'Black (Dark)',
-                      desc: 'WhatsApp dark chat canvas & dark rule sidebar',
-                      bgPreview: '#0B141A',
-                      bubbleOut: '#005C4B',
-                      bubbleIn: '#202C33',
-                      borderPreview: '#2A3942'
-                    }
-                  ] as const
-                ).map(opt => {
-                  const selected = chatTheme === opt.id;
-                  return (
-                    <label
-                      key={opt.id}
-                      style={{
-                        flex: 1,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '12px',
-                        padding: '13px 16px',
-                        borderRadius: '14px',
-                        border: selected ? '1.5px solid #25D366' : '1px solid #E1EBE5',
-                        background: selected ? '#F2FBF5' : '#FFFFFF',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        onChange={() => setChatTheme(opt.id)}
-                        style={{
-                          width: '17px',
-                          height: '17px',
-                          accentColor: '#25D366',
-                          cursor: 'pointer',
-                          flexShrink: 0
-                        }}
-                      />
-                      <div
-                        style={{
-                          width: '40px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          background: opt.bgPreview,
-                          border: `1px solid ${opt.borderPreview}`,
-                          padding: '4px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'space-between',
-                          flexShrink: 0
-                        }}
-                      >
-                        <div style={{ width: '65%', height: '8px', borderRadius: '4px', background: opt.bubbleIn }} />
-                        <div style={{ width: '65%', height: '8px', borderRadius: '4px', background: opt.bubbleOut, alignSelf: 'flex-end' }} />
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: '13px', color: '#0B1F1A' }}>{opt.title}</div>
-                        <div className="mut" style={{ fontSize: '11px', marginTop: '2px' }}>{opt.desc}</div>
-                      </div>
-                    </label>
-                  );
-                })}
+              {/* Card 4 (Row 2, Col 2): Automation & Reply Controls */}
+              <div className="card" style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '15px', color: '#181826' }}>Controls</div>
+                    <div className="mut" style={{ marginTop: '3px' }}>
+                      Global feature toggles for message handling and automation safety.
+                    </div>
+                  </div>
+                  <span
+                    className="dash-tag"
+                    style={{
+                      background: autoRepliesEnabled ? '#EAFBE7' : '#FCECEA',
+                      color: autoRepliesEnabled ? '#1B6E2D' : '#B72B1F'
+                    }}
+                  >
+                    {autoRepliesEnabled ? 'Auto-replies ON' : 'Auto-replies OFF'}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '14px',
+                    padding: '14px 16px',
+                    borderRadius: '4px',
+                    border: autoRepliesEnabled ? '1px solid #C6EBC0' : '1px solid #DCDCE4',
+                    background: autoRepliesEnabled ? '#F6FBF5' : '#F6F6F9'
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: '13.5px', color: '#181826' }}>
+                      Automated Replies
+                    </div>
+                    <div className="mut" style={{ fontSize: '12px', marginTop: '3px', lineHeight: 1.45 }}>
+                      {autoRepliesEnabled
+                        ? 'Rules set to "Auto-reply" can automatically send WhatsApp replies when matched.'
+                        : 'Disabled across the entire app. Rules only filter & highlight messages, and all auto-reply options are hidden.'}
+                    </div>
+                  </div>
+                  <label className="switch" title={autoRepliesEnabled ? 'Disable automated replies' : 'Enable automated replies'} style={{ flexShrink: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={autoRepliesEnabled}
+                      disabled={isSavingAutoReplies}
+                      onChange={e => handleToggleAutoReplies(e.target.checked)}
+                    />
+                    <span className="slider" />
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid #EAEAEF' }}>
+                  <div className="mut" style={{ fontSize: '11.5px' }}>
+                    {rules.filter(r => r.action === 'Auto-reply').length} rule(s) configured with Auto-reply action
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ height: '30px', padding: '0 12px', fontSize: '12px' }}
+                    onClick={() => setTab('automations')}
+                  >
+                    Open Rules
+                  </button>
+                </div>
               </div>
             </div>
           </>
@@ -8340,18 +9395,18 @@ export default function Home() {
             <div>
               <div className="k" style={{ fontSize: '10px', color: '#475569', marginBottom: '4px' }}>RULE ACTION</div>
               <CustomSelect
-                value={editAction}
+                value={!autoRepliesEnabled && editAction === 'Auto-reply' ? 'Filter & Highlight' : editAction}
                 onChange={setEditAction}
                 height={36}
                 options={[
                   { value: 'Filter & Highlight', label: 'Filter & Highlight (Inbox Reading Filter)' },
-                  { value: 'Auto-reply', label: 'Auto-reply (Send automated response)' }
+                  ...(autoRepliesEnabled ? [{ value: 'Auto-reply', label: 'Auto-reply (Send automated response)' }] : [])
                 ]}
               />
             </div>
 
             {/* Auto-reply fields if action is Auto-reply */}
-            {editAction === 'Auto-reply' && (
+            {autoRepliesEnabled && editAction === 'Auto-reply' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: '#F8FAFC', padding: '12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
                 <div>
                   <div className="k" style={{ fontSize: '10px' }}>AUTO-REPLY TEMPLATE</div>
@@ -8763,8 +9818,8 @@ export default function Home() {
                       gap: '12px',
                       padding: '12px 14px',
                       borderRadius: '14px',
-                      border: checked ? '1.5px solid #25D366' : '1px solid #E1EBE5',
-                      background: checked ? '#F2FBF5' : '#FFFFFF',
+                      border: checked ? '1.5px solid #00A884' : '1px solid #E1EBE5',
+                      background: checked ? '#EDF9F0' : '#FFFFFF',
                       cursor: 'pointer',
                       transition: 'all 0.15s ease'
                     }}
@@ -8777,7 +9832,7 @@ export default function Home() {
                         width: '17px',
                         height: '17px',
                         marginTop: '2px',
-                        accentColor: '#25D366',
+                        accentColor: '#008069',
                         cursor: 'pointer',
                         flexShrink: 0
                       }}

@@ -67,6 +67,7 @@ function buildStatusPayload() {
     qrDataUrl: currentQRDataUrl,
     chatScope: db.getChatScope(),
     chatScopeConfigured: db.isChatScopeConfigured(),
+    autoRepliesEnabled: db.getSetting('auto_replies_enabled', '1') !== '0',
     syncStatus
   };
 }
@@ -74,12 +75,23 @@ function buildStatusPayload() {
 function emptyStats() {
   return {
     messagesSynced: 0,
+    messagesToday: 0,
+    incomingToday: 0,
+    outgoingToday: 0,
+    incomingTotal: 0,
+    outgoingTotal: 0,
+    mediaCount: 0,
     activeRules: 0,
+    totalRules: 0,
     autoRepliesToday: 0,
+    ruleTriggersToday: 0,
+    autoRepliesEnabled: true,
     deliveryRate: '100%',
     weeklyActivity: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({
       day,
       count: 0,
+      incoming: 0,
+      outgoing: 0,
       heightPercent: 4
     }))
   };
@@ -1184,8 +1196,9 @@ async function initBaileys() {
               created_at: Date.now()
             });
 
-            // ONLY send auto-reply if rule action is explicitly set to Auto-reply AND template has text
-            if (rule.action === 'Auto-reply' && rule.template && rule.template.trim()) {
+            // ONLY send auto-reply if global toggle is ON, rule action is Auto-reply, AND template has text
+            const autoRepliesAllowed = db.getSetting('auto_replies_enabled', '1') !== '0';
+            if (autoRepliesAllowed && rule.action === 'Auto-reply' && rule.template && rule.template.trim()) {
               const replyText = rule.template.replace(/\{name\}/gi, contactName);
               const delayMs = (rule.delay_sec || 0) * 1000;
 
@@ -1498,6 +1511,22 @@ const server = http.createServer(async (req, res) => {
       broadcast('message', { sync: true });
       res.writeHead(200);
       res.end(JSON.stringify({ success: true, scope: savedScope, configured: true }));
+    } else if (pathname === '/api/settings/auto-replies' && req.method === 'GET') {
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        enabled: db.getSetting('auto_replies_enabled', '1') !== '0'
+      }));
+    } else if (pathname === '/api/settings/auto-replies' && req.method === 'POST') {
+      if (!isAuthenticated()) {
+        res.writeHead(401);
+        res.end(JSON.stringify({ error: 'Not authenticated' }));
+        return;
+      }
+      const enabled = Boolean(body?.enabled);
+      db.setSetting('auto_replies_enabled', enabled ? '1' : '0');
+      broadcast('settings_updated', { autoRepliesEnabled: enabled });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, enabled }));
     } else if (pathname === '/api/sync' && req.method === 'POST') {
       if (!isAuthenticated()) {
         res.writeHead(401);
@@ -1802,11 +1831,20 @@ const server = http.createServer(async (req, res) => {
         res.end(TRANSPARENT_PNG_1X1);
         return;
       }
-      const jid = decodeURIComponent(pathname.slice('/api/avatar/'.length)).split('?')[0];
-      const validJid = jid && /@(s\.whatsapp\.net|lid|g\.us|broadcast)$/.test(jid);
+      let jid = '';
+      try {
+        jid = decodeURIComponent(pathname.slice('/api/avatar/'.length)).split('?')[0].trim();
+      } catch (e) {
+        jid = '';
+      }
+      const validJid = jid && /@(s\.whatsapp\.net|lid|g\.us|broadcast|hosted|hosted\.lid|newsletter)$/.test(jid);
       if (!validJid) {
-        res.writeHead(400);
-        res.end(JSON.stringify({ error: 'Invalid jid' }));
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': TRANSPARENT_PNG_1X1.length,
+          'Cache-Control': 'no-store'
+        });
+        res.end(TRANSPARENT_PNG_1X1);
         return;
       }
 
@@ -1854,7 +1892,12 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ error: 'Not authenticated' }));
         return;
       }
-      const msgId = pathname.replace('/api/media/', '').split('?')[0];
+      let msgId = '';
+      try {
+        msgId = decodeURIComponent(pathname.slice('/api/media/'.length)).split('?')[0].trim();
+      } catch (e) {
+        msgId = pathname.replace('/api/media/', '').split('?')[0].trim();
+      }
       const queryFilename = url.searchParams.get('filename');
       const forceDownload = url.searchParams.get('download') === '1';
 
@@ -2271,7 +2314,11 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ error: 'Not authenticated' }));
         return;
       }
-      const result = db.addRule(body);
+      const autoRepliesAllowed = db.getSetting('auto_replies_enabled', '1') !== '0';
+      const ruleInput = !autoRepliesAllowed && body?.action === 'Auto-reply'
+        ? { ...body, action: 'Filter & Highlight' }
+        : body;
+      const result = db.addRule(ruleInput);
       const allRules = db.getRules();
       broadcast('rules_updated', allRules);
       res.writeHead(201);
@@ -2286,7 +2333,11 @@ const server = http.createServer(async (req, res) => {
       if (body.enabled !== undefined && Object.keys(body).length === 1) {
         db.toggleRule(Number(id), body.enabled);
       } else {
-        db.updateRule({ id: Number(id), ...body });
+        const autoRepliesAllowed = db.getSetting('auto_replies_enabled', '1') !== '0';
+        const rulePatch = !autoRepliesAllowed && body?.action === 'Auto-reply'
+          ? { ...body, action: 'Filter & Highlight' }
+          : body;
+        db.updateRule({ id: Number(id), ...rulePatch });
       }
       const allRules = db.getRules();
       broadcast('rules_updated', allRules);

@@ -3615,12 +3615,23 @@ module.exports = {
     if (!db) {
       return {
         messagesSynced: 0,
+        messagesToday: 0,
+        incomingToday: 0,
+        outgoingToday: 0,
+        incomingTotal: 0,
+        outgoingTotal: 0,
+        mediaCount: 0,
         activeRules: 0,
+        totalRules: 0,
         autoRepliesToday: 0,
+        ruleTriggersToday: 0,
+        autoRepliesEnabled: true,
         deliveryRate: '100%',
         weeklyActivity: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({
           day,
           count: 0,
+          incoming: 0,
+          outgoing: 0,
           heightPercent: 4
         }))
       };
@@ -3634,10 +3645,41 @@ module.exports = {
 
     const totalMessages = db.prepare(`SELECT COUNT(*) as count FROM messages WHERE ${scopeSql}`).get().count;
     const activeRules = db.prepare('SELECT COUNT(*) as count FROM rules WHERE enabled = 1').get().count;
+    const totalRules = db.prepare('SELECT COUNT(*) as count FROM rules').get().count;
     const startOfToday = new Date().setHours(0, 0, 0, 0);
-    const autoRepliesToday = db.prepare('SELECT COUNT(*) as count FROM trigger_logs WHERE created_at >= ?').all(startOfToday)[0]?.count || 0;
-    
-    const sentCount = db.prepare(`SELECT COUNT(*) as count FROM messages WHERE from_me = 1 AND ${scopeSql}`).get().count;
+    const autoRepliesEnabled = module.exports.getSetting('auto_replies_enabled', '1') !== '0';
+    const autoRepliesToday = db.prepare(
+      "SELECT COUNT(*) as count FROM audit_logs WHERE event_type = 'auto_reply_sent' AND created_at >= ?"
+    ).get(startOfToday)?.count || 0;
+    const ruleTriggersToday = db.prepare(
+      'SELECT COUNT(*) as count FROM trigger_logs WHERE created_at >= ?'
+    ).get(startOfToday)?.count || 0;
+
+    const todayRow = db.prepare(`
+      SELECT
+        COUNT(*) as total,
+        SUM(CASE WHEN from_me = 0 THEN 1 ELSE 0 END) as incoming,
+        SUM(CASE WHEN from_me = 1 THEN 1 ELSE 0 END) as outgoing
+      FROM messages
+      WHERE timestamp >= ? AND ${scopeSql}
+    `).get(startOfToday);
+    const messagesToday = todayRow?.total || 0;
+    const incomingToday = todayRow?.incoming || 0;
+    const outgoingToday = todayRow?.outgoing || 0;
+
+    const totalsRow = db.prepare(`
+      SELECT
+        SUM(CASE WHEN from_me = 0 THEN 1 ELSE 0 END) as incoming,
+        SUM(CASE WHEN from_me = 1 THEN 1 ELSE 0 END) as outgoing,
+        SUM(CASE WHEN media_type IS NOT NULL AND trim(media_type) != '' THEN 1 ELSE 0 END) as media
+      FROM messages
+      WHERE ${scopeSql}
+    `).get();
+    const incomingTotal = totalsRow?.incoming || 0;
+    const outgoingTotal = totalsRow?.outgoing || 0;
+    const mediaCount = totalsRow?.media || 0;
+
+    const sentCount = outgoingTotal;
     const deliveryRate = totalMessages > 0 ? `${Math.round((sentCount / totalMessages) * 100)}%` : '100%';
 
     // Calculate real messages per day for the last 7 days (Monday to Sunday order)
@@ -3658,24 +3700,44 @@ module.exports = {
       const dayEnd = new Date(dayStart);
       dayEnd.setDate(dayStart.getDate() + 1);
 
-      const count = db.prepare(`SELECT COUNT(*) as count FROM messages WHERE timestamp >= ? AND timestamp < ? AND ${scopeSql}`)
-        .get(dayStart.getTime(), dayEnd.getTime()).count;
+      const row = db.prepare(`
+        SELECT
+          COUNT(*) as count,
+          SUM(CASE WHEN from_me = 0 THEN 1 ELSE 0 END) as incoming,
+          SUM(CASE WHEN from_me = 1 THEN 1 ELSE 0 END) as outgoing
+        FROM messages
+        WHERE timestamp >= ? AND timestamp < ? AND ${scopeSql}
+      `).get(dayStart.getTime(), dayEnd.getTime());
 
-      weeklyCounts.push({ day: days[i], count });
+      const count = row?.count || 0;
+      const incoming = row?.incoming || 0;
+      const outgoing = row?.outgoing || 0;
+      weeklyCounts.push({ day: days[i], count, incoming, outgoing });
       if (count > maxCount) maxCount = count;
     }
 
     const weeklyActivity = weeklyCounts.map(item => ({
       day: item.day,
       count: item.count,
+      incoming: item.incoming,
+      outgoing: item.outgoing,
       heightPercent: item.count > 0 ? Math.max(12, Math.round((item.count / maxCount) * 100)) : 4
     }));
 
     return {
       messagesSynced: totalMessages,
-      activeRules: activeRules,
-      autoRepliesToday: autoRepliesToday,
-      deliveryRate: deliveryRate,
+      messagesToday,
+      incomingToday,
+      outgoingToday,
+      incomingTotal,
+      outgoingTotal,
+      mediaCount,
+      activeRules,
+      totalRules,
+      autoRepliesToday,
+      ruleTriggersToday,
+      autoRepliesEnabled,
+      deliveryRate,
       weeklyActivity
     };
   }
